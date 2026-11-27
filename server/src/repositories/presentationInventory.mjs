@@ -1,4 +1,5 @@
 import {ApiError} from '../services/commands.mjs';
+import {independentFormatGroups} from '../../../src/domain/independentPieceStock.mjs';
 import {inventoryDecimal} from '../../../src/services/inventoryUnits.js';
 
 const fail=message=>{throw new ApiError(422,'PRESENTATION_INVENTORY',message);};
@@ -38,6 +39,15 @@ export async function validatePresentationStock(c,data){
  for(const row of stock){
   const list=data.procurement.presentations.filter(p=>String(p.productId)===row.productId&&p.active);
   const p=list.find(p=>p.id===row.presentationId);
+  const independent=independentFormatGroups.find(ids=>ids.includes(row.presentationId));
+  if(independent){
+   const product=data.products.find(p=>String(p.id)===row.productId);
+   if(product?.activity!=='JARCERIA'||product.unit!=='pieza'||!p||p.unit!=='pieza'||p.baseUnit!=='pieza'||
+      !p.integerOnly||Number(p.factor)!==1||Number(row.factor)!==1||list.length!==independent.length||
+      independent.some(id=>!list.some(format=>format.id===id)))
+    fail('Conserva los formatos configurados para inventario independiente.');
+   continue;
+  }
   if(!p||p.unit!=='paquete'||p.baseUnit!=='pieza'||!p.integerOnly||Number(p.factor)!==Number(row.factor)||
      list.some(p=>!stock.some(s=>s.presentationId===p.id)))fail('Conserva los formatos y equivalencias con saldo independiente.');
  }

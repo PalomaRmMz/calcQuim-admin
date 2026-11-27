@@ -61,6 +61,8 @@ test('operational catalogs omit ID columns, while supply and reports support lab
         const { default: Reports } = await server.ssrLoadModule('/src/pages/ReportsPage.jsx');
         const reports = render(Reports);
         assert.doesNotMatch(reports, /resolver canónico|por fuente|snapshot/);
-        assert.match(reports, /Rendimientos pendientes/);
+        assert.match(reports, /Resultados del negocio/);
+        assert.match(reports, /Ventas por actividad/);
+        assert.match(reports, /Historial mensual/);
     } finally { await server.close(); }
 });

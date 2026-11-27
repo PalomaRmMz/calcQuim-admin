@@ -75,6 +75,22 @@ export function historicalCommerceLine(old,value,options={}){
  const c={kind:old.reference.kind,refId:old.reference.id,name:old.name,context:old.context,tariffs:[t]};
  return {...old,...makeCommerceLine(c,t,old.entryMode,value,old.id,{addons:options.addons??old.addons?.map(a=>a.id)??[],description:options.description??old.description})};
 }
+// A confirmed breakdown may identify the activity of an entire grouped line.
+export function saleReportLineActivity(sale, ordinal, productsById) {
+ const item=sale.items[ordinal];
+ const product=productsById.get(String(item.productId));
+ const activity=saleItemActivity(item,product);
+ if(activity!=='SIN_CLASIFICAR'||item.activity!=null||item.productId!=null)return activity;
+ const breakdown=sale.breakdowns?.[ordinal];
+ if(!Array.isArray(breakdown)||!breakdown.length)return activity;
+ const activities=new Set();
+ for(const allocation of breakdown){
+  const allocated=productsById.get(String(allocation.productId));
+  if(!allocated||!(Number(allocation.quantity)>0))return activity;
+  activities.add(productActivity(allocated));
+ }
+ return activities.size===1?[...activities][0]:activity;
+}
 export function commerceReport(sales,from='',to='',products=[]){
  const byActivity=Object.fromEntries(Object.keys(saleActivityLabels).map(key=>[key,0]));
  const rank=new Map(),articles=new Map(),byId=new Map(products.map(product=>[String(product.id),product]));
@@ -86,8 +102,8 @@ export function commerceReport(sales,from='',to='',products=[]){
   else collectedCents+=collection.collected;
   if(collection.confirmed==null)confirmedKnown=false;
   else confirmedCents+=collection.confirmed;
-  for(const item of sale.items){
-   const activity=saleItemActivity(item,byId.get(String(item.productId)));
+  for(const [ordinal,item] of sale.items.entries()){
+   const activity=saleReportLineActivity(sale,ordinal,byId);
    const cents=Math.round(item.amount*100);
    byActivity[activity]+=cents;
    totalCents+=cents;

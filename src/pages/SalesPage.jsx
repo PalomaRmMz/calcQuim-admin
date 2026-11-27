@@ -1,5 +1,5 @@
 import {hasPhysicalSaleLine,isRecharge,RECHARGE_ACTIVITY} from '../domain/phoneRecharge.mjs';
-import {saleActivityLabels,saleItemActivity} from '../domain/commerce.mjs';
+import {saleActivityLabels,saleReportLineActivity} from '../domain/commerce.mjs';
 import {webHardwareSaleUnit} from '../domain/webHardwarePresentationName.mjs';
 import {faCalendarDay, faCartShopping, faChartColumn, faDollarSign} from "@fortawesome/free-solid-svg-icons";
 import SummaryCard from "../components/SummaryCard";
@@ -150,7 +150,7 @@ export default function SalesPage() {
         { id: "lastChangedAt", header: "Última modificación", accessorFn: sale => saleLastChangedAt(sale) || "", Cell: ({ row }) => saleMoment(saleLastChangedAt(row.original)) },
         { accessorKey: "payment", header: "Método de pago" },
         { accessorKey: "total", header: "Total registrado", Cell: ({ cell }) => <span className="table-money">{money(cell.getValue())}</span> },
-        { id: "activities", header: "Actividades", accessorFn: sale => [...new Set(sale.items.map(item=>saleActivityLabels[saleItemActivity(item, productsById.get(String(item.productId)))]))].join(", ") },
+        { id: "activities", header: "Actividades", accessorFn: sale => [...new Set(sale.items.map((_,ordinal)=>saleActivityLabels[saleReportLineActivity(sale,ordinal,productsById)]))].join(", ") },
         { id: "status", header: "Estado", accessorFn: sale => sale.voidedAt ? "Anulada" : "Registrada" },
         { id: "actions", header: "Acciones", enableSorting: false, Cell: ({ row }) => <TableActions label={`venta ${row.original.folio}`} onView={() => setSelected(row.original)} onDelete={row.original.voidedAt ? undefined : () => setDeleting(row.original)} deleteLabel="Anular" /> },
     ];

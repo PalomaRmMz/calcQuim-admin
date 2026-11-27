@@ -85,7 +85,7 @@ function App({connection}) {
           <Route path="/compras/:section?" element={<><Header title={sectionTitles[pathname] || 'Compras'} subtitle="Compras · Historial, abastecimiento y proveedores" /><PurchasesModule /></>} />
           <Route path="/compras/historial" element={<Navigate to="/compras" replace />} />
           <Route path="/administracion/proveedores" element={<Navigate to="/compras/proveedores" replace />} />
-          <Route path="/reportes" element={<><Header title="Reportes" subtitle="Abastecimiento, rendimientos, compras y catálogo" /><ReportsPage /></>} />
+          <Route path="/reportes" element={<><Header title="Reportes" subtitle="Ventas, cobros, compras y existencias" /><ReportsPage /></>} />
           <Route path="*" element={<Navigate to="/" replace />} />
           <Route path="/ventas" element={<><Header title="Ventas" subtitle="Registra y consulta las ventas de Nexo" /><SalesPage /></>} />
 
