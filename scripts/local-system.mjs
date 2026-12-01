@@ -50,6 +50,24 @@ try{
       console.log('Cierre solicitado: solo servidores iniciados por este mecanismo. Los reutilizados permanecen abiertos.');
     }
   }else if(action==='status')console.log(JSON.stringify(await manager()??{managed:false}));
+  else if(action==='maintenance-sessions'){
+    const s=await state();
+    if(!s||!await manager())throw Error('MAINTENANCE_PROTOCOL_UNAVAILABLE');
+    const response=await request(controlUrl+'/maintenance/sessions',{headers:{Authorization:`Bearer ${s.token}`}});
+    if(!response.ok)throw Error('MAINTENANCE_SESSION_DIAGNOSTICS_UNAVAILABLE');
+    console.log(JSON.stringify(await response.json()));
+  }
+  else if(action==='maintenance-stop'){
+    const s=await state(),current=await manager();
+    if(!s||!current?.maintenance?.epoch||!process.argv.includes('--web-legacy-verified')||
+      !process.argv.includes('--mobile-queues-verified'))throw Error('MAINTENANCE_COVERAGE_REQUIRED');
+    const response=await request(controlUrl+'/maintenance/stop',{
+      method:'POST',headers:{Authorization:`Bearer ${s.token}`,'Content-Type':'application/json'},
+      body:JSON.stringify({epoch:current.maintenance.epoch,webLegacyResolved:true,mobileQueuesResolved:true}),
+    });
+    if(!response.ok)throw Error('OPERATIONS_NOT_DRAINED');
+    console.log('Cierre de mantenimiento con drenaje verificado.');
+  }
   else if(['maintenance-begin','maintenance-reopen'].includes(action)){
     const current=await manager();
     if(!current?.ready||!current.maintenance)throw Error('MAINTENANCE_PROTOCOL_UNAVAILABLE');
@@ -101,7 +119,7 @@ try{
       if(req.headers.authorization!==`Bearer ${token}`){res.writeHead(403);res.end();return;}
       if(req.method==='POST'&&req.url==='/stop'){
         const state=gate?.status();
-        if(state&&(state.closed||state.requests||state.operations)){
+        if(state&&(state.closed||state.requests||state.operations||state.unresolved)){
           res.writeHead(409);res.end('Mantenimiento sin verificación de cierre.');return;
         }
         res.end('OK');setImmediate(()=>close().catch(()=>{}));
@@ -109,6 +127,22 @@ try{
       else if(gate&&ready&&req.method==='POST'&&['/maintenance/begin','/maintenance/reopen'].includes(req.url)){
         res.setHeader('Content-Type','application/json');
         res.end(JSON.stringify(req.url.endsWith('/begin')?gate.begin():gate.reopen()));
+      }
+      else if(gate&&ready&&req.method==='GET'&&req.url==='/maintenance/sessions'){
+        res.setHeader('Cache-Control','no-store');
+        res.setHeader('Content-Type','application/json');
+        res.end(JSON.stringify(gate.inspect()));
+      }
+      else if(gate&&ready&&req.method==='POST'&&req.url==='/maintenance/stop'){
+        let body='';
+        req.setEncoding('utf8');
+        req.on('data',part=>{body+=part;if(body.length>1024)req.destroy();});
+        req.on('end',()=>{
+          try {gate.seal(JSON.parse(body));}
+          catch {res.writeHead(409);res.end('Mantenimiento sin verificación de cierre.');return;}
+          res.end('OK');
+          setImmediate(()=>close().catch(()=>{}));
+        });
       }
       else if(req.method==='GET'&&req.url==='/status'){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({managed:true,ready:!!ready&&!closing,ownsExpress:!!api,ownsReact:!!vite,mobileWarning,release:release?.version??null,maintenance:gate?.status()??null}));}
       else{res.writeHead(404);res.end();}

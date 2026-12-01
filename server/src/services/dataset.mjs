@@ -51,7 +51,7 @@ export function createDatasetService(pool, schema='calcquim_sandbox',purpose='sy
         data,revision,
         inventory:{
           products:products.map(({productId,unit,quantity,presentationStock})=>({productId,unit,quantity,presentationStock})),
-          supplies:supplies?.map(({productId,totalLiters})=>({productId,totalLiters})),
+          supplies:supplies?.map(({productId,totalLiters,closed,bottleLiters})=>({productId,totalLiters,closed,bottleLiters})),
         },
       };
     },true),

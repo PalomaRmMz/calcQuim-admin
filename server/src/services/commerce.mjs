@@ -10,6 +10,7 @@ import {prepareFinishedPurchase} from '../../../src/services/finishedProductFlow
 import {baseQuantity,decimal} from '../../../src/domain/commerce.mjs';
 import {randomUUID} from 'node:crypto';
 import {validatePresentation,validateService,sameId} from '../../../src/domain/commerce.mjs';
+import {isGloveName} from '../../../src/domain/hardwareCreation.mjs';
 export const commerceCommands=['saveSupplierPurchaseTiers','saveHardwareCategory','deleteHardwareCategory','saveHardwareProductsBatch','saveHardwareProductBundle','savePresentation','saveService','saveCommerceProduct','savePresentationPurchase','previewCommerceImport','importCommerceCatalog'];
 export function saveCommerce(data,name,input){
  if(data.procurement.commerceSchema!==1)throw new Error('Migración comercial pendiente.');
@@ -53,6 +54,8 @@ export function saveCommerce(data,name,input){
    row.pricePending=input.pricePending===true;
    row.enforceStock=old?old.enforceStock??false:true;row.autoOpenPackages=input.autoOpenPackages??old?.autoOpenPackages;
    row.characteristics=String(input.characteristics??old?.characteristics??'').trim().slice(0,1000);
+   if(old&&isGloveName(row.name)&&!isGloveName(old.name))
+     for(const presentation of (data.procurement.presentations||[]).filter(p=>sameId(p.productId,id)&&p.active))validatePresentation(presentation,[row]);
    data.products=old?data.products.map(p=>p.id===old.id?row:p):[...data.products,row];return {ok:true,id};
  }
  const field=name==='savePresentation'?'presentations':'services';const rows=data.procurement[field]||[];const old=rows.find(r=>r.id===input.id);const id=old?.id??input.id??randomUUID();
@@ -94,7 +97,7 @@ export function presentationPurchase(data,input,catalog,purchaseId){
     integerOnly:current?.integerOnly||!['kg','gramo'].includes(previous.commercialPurchase.unit)||!['kg','gramo'].includes(previous.commercialPurchase.baseUnit)}
     :current?.active&&current.purchaseEnabled!==false?current:null;
    if(!p)throw Error('Presentación no disponible.');
-   const count=Number(entry.quantity);decimal(entry.quantity);if(p.integerOnly&&!Number.isInteger(count))throw Error('Cantidad de empaques entera requerida.');
+   const count=Number(entry.quantity);decimal(entry.quantity);if((p.integerOnly||p.unit==='par')&&!Number.isInteger(count))throw Error('Cantidad de empaques entera requerida.');
    const base=baseQuantity(entry.quantity,p.factor),calculation=presentationPurchaseCost(entry);
    return {id:previous?.id,p,count,base,...calculation};
  });

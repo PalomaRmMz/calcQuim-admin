@@ -326,6 +326,7 @@ function ProductsPage({ section = "products" } = {}) {
                         action={
                             <div className="d-flex flex-wrap gap-2">
                                 <ExportExcelButton scope="products" />
+                                <ExportExcelButton scope="commercial">Exportar catálogo comercial</ExportExcelButton>
                                 <ActionMenu label="Acciones por lote" actions={[{ label: 'Agregar por lote', onClick: () => setBatchAddModalOpen(true) }, { label: 'Editar por lote', onClick: () => setBatchModalOpen(true) }]} />
 
                                 <button type="button" className="btn btn-primary" onClick={handleNewProduct}>

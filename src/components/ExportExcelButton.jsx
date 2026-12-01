@@ -12,8 +12,8 @@ export default function ExportExcelButton({ scope = "full", children = "Exportar
         setBusy(true); onBusy?.(true); setMessage(""); setFailed(false);
         try {
             const snapshot = persistence ? await persistence.exportSnapshot(scope) : collectExportSnapshot();
-            const [{ buildProductsExportData, buildProcurementExportData, buildFullBackupExportData }, { exportWorkbook }] = await Promise.all([import("../services/dataExport.js"), import("../services/excelExport.js")]);
-            const build = { products: buildProductsExportData, procurement: buildProcurementExportData, full: buildFullBackupExportData }[scope];
+            const [{ buildProductsExportData, buildProcurementExportData, buildFullBackupExportData, buildCommercialExportData }, { exportWorkbook }] = await Promise.all([import("../services/dataExport.js"), import("../services/excelExport.js")]);
+            const build = { products: buildProductsExportData, procurement: buildProcurementExportData, full: buildFullBackupExportData, commercial: buildCommercialExportData }[scope];
             const result = await exportWorkbook(build(snapshot));
             setMessage(`Archivo generado: ${result.fileName}.${result.issueCount ? ` Revisa INCONSISTENCIAS (${result.issueCount}) antes de eliminar datos.` : ""}`);
         } catch (error) {

@@ -15,6 +15,7 @@ import { inventoryAvailable,inventoryPolicy,inventoryChange,inventoryAccount,app
 import { resolveInventoryReason,movementReasonContext } from '../../../src/services/inventoryReasons.js';
 import {hasPhysicalSaleLine,rechargeOnlyCorrection} from '../../../src/domain/phoneRecharge.mjs';
 import { validDate } from '../../../src/utils/procurementUtils.js';
+import { isGlove } from '../../../src/services/productExportDomain.js';
 // An exact monetary conversion can establish a six-decimal physical quantity.
 // Repeating fractions require explicit confirmation; no inventory rounding.
 export function exactSaleQuantity(item, product, origin) {
@@ -49,6 +50,7 @@ function quantity(value,from,to){try{return inventoryConvert(value,from,to);}cat
 async function movement(c,data,input,kind){
   const product=findProduct(data,input.productId),unit=normalizeUnit(product.unit);
   const value=quantity(input.quantity,input.unit,unit),scaled=inventoryDecimal(value);
+  if(isGlove(product)&&scaled%1000000n!==0n)fail('La cantidad de guantes debe expresarse en pares enteros.');
   if((kind==='estimate'&&scaled<0n)||(kind!=='estimate'&&scaled===0n))fail('Cantidad no válida para el movimiento.');
   if(['prepared','receipt','return'].includes(kind)&&scaled<=0n)fail('La entrada debe ser positiva.');
   if(kind==='waste'&&scaled>=0n)fail('La merma debe indicarse como cantidad negativa.');
@@ -148,6 +150,7 @@ export async function executeInventoryCommand(c,data,name,args){
     if(input.physicalComposition&&input.expectedPackVersion==null)fail('Revisa la versión de la composición antes de corregir el inicial.');
     if(input.currentPhysicalComposition&&!input.physicalComposition)fail('Confirma también la composición del inicial corregido.');
     const next=quantity(input.quantity,input.unit,current.unit),delta=inventoryDecimal(next)-inventoryDecimal(current.initialQuantity);
+    if(isGlove(product)&&inventoryDecimal(next)%1000000n!==0n)fail('La cantidad de guantes debe expresarse en pares enteros.');
     if(inventoryDecimal(next)<0n||delta===0n)fail('Indica una existencia inicial distinta, mayor o igual que cero.');
     let why;try{why=resolveInventoryReason({...input,reasonCode:'initial_correction',reasonExplanation:''},'initial_correction',{allowLegacy:false});}catch(error){fail(error.message,'INVENTORY_REASON_INVALID');}
     await inventoryChange(c,'initial_correction',{productId:product.id,initialMovementId:current.initialMovementId,originalQuantity:current.initialOriginalQuantity,previousQuantity:current.initialQuantity,nextQuantity:next,difference:inventoryText(delta),previousCurrentQuantity:current.quantity,nextCurrentQuantity:inventoryText(inventoryDecimal(current.quantity)+delta),reason:why.text,...why.metadata});

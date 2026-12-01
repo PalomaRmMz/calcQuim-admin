@@ -1,5 +1,6 @@
 export const hardwareIdentity = value => String(value ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
   .replace(/(\d)\s*(ml|kg|g|l)\b/g,'$1 $2').replace(/[^a-z0-9]+/g,' ').trim().split(/\s+/).sort().join(' ');
+export const isGloveName = name => /\bguantes?\b/.test(hardwareIdentity(name));
 export function suggestHardwareCategory(name, categories) {
   const n=hardwareIdentity(name);
   const label=/inodoro|bano|harpic|lysol|bomba/.test(n)?'Productos para baño':/guante|cepillo/.test(n)?'Accesorios de limpieza':/tocador|shampoo|manos|naturel+a|toalla sanitaria/.test(n)?'Higiene personal':/insecticida|matamoscas|tron/.test(n)?'Control de plagas':/muriatico|fabuloso|limpiahornos/.test(n)?'Limpiadores envasados':null;
@@ -7,12 +8,16 @@ export function suggestHardwareCategory(name, categories) {
 }
 export function quickPresentations(form) {
   if (!['piece','pack','both'].includes(form.saleMode)) return form.presentations;
+  if (isGloveName(form.name)) {
+    if (form.saleMode !== 'piece') throw Error('Los guantes se compran y venden por par.');
+    return [{name:'Par',unit:'par',factor:'1',price:form.piecePrice}];
+  }
   const rows=[];
   if(form.saleMode!=='piece') rows.push({name:`Paquete de ${form.packSize} piezas`,unit:'paquete',factor:form.packSize,price:form.packPrice});
   if(form.saleMode!=='pack') rows.push({name:'Pieza individual',unit:'pieza',factor:'1',price:form.piecePrice});
   return rows;
 }
-export const hardwarePresentationUnits=['pieza','paquete','kg','gramo','bolsa','envase','botella'];
+export const hardwarePresentationUnits=['pieza','par','paquete','kg','gramo','bolsa','envase','botella'];
 export const wholeSaleUnit=unit=>!['kg','gramo'].includes(unit);
 const decimalInput=value=>String(value??'').trim().replace(',','.');
 
@@ -25,6 +30,8 @@ export function hardwareCreationBundle(form) {
   const presentations=(pricePending&&!form.saleMode?[]:form.presentations).map(p=>{
     const price=decimalInput(p.price),factor=decimalInput(p.factor);
     if(!hardwarePresentationUnits.includes(p.unit))throw Error('Selecciona la unidad de presentación.');
+    if(isGloveName(form.name)&&(form.unit!=='pieza'||p.unit!=='par'||Number(factor)!==1))
+      throw Error('Los guantes requieren una presentación de un par con factor 1.');
     if(!pricePending&&p.saleEnabled!==false&&(!/^\d+(?:\.\d{1,2})?$/.test(price)||Number(price)<=0))throw Error('Cada presentación de venta requiere precio positivo con hasta dos decimales.');
     if(!/^\d+(?:\.\d{1,6})?$/.test(factor)||Number(factor)<=0)throw Error('Indica el contenido real de cada presentación.');
     const name=p.name?.trim()||(p.unit==='paquete'?`Paquete de ${factor} ${form.unit==='pieza'?'piezas':form.unit}`:p.unit==='pieza'?'Pieza individual':p.unit);

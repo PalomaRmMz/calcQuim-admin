@@ -4,7 +4,7 @@ import AppModal from './AppModal';
 import Feedback from './Feedback';
 import InitialInventoryFields,{emptyProductInitial,productInitialPayload} from './InitialInventoryFields';
 import {Field} from './ProcurementFields';
-import {hardwareCreationBundle,hardwarePresentationUnits,wholeSaleUnit} from '../domain/hardwareCreation.mjs';
+import {hardwareCreationBundle,hardwarePresentationUnits,isGloveName,wholeSaleUnit} from '../domain/hardwareCreation.mjs';
 import {productInitialInventory} from '../domain/productInitialInventory.mjs';
 import {webHardwarePresentationName} from '../domain/webHardwarePresentationName.mjs';
 
@@ -20,6 +20,7 @@ export default function QuickHardwareCreate({categories,onClose,onSave,purchaseD
  const [specialInitial,setSpecialInitial]=useState(emptyProductInitial);
  const [busy,setBusy]=useState(false),[error,setError]=useState('');
  const set=(key,value)=>setForm(current=>({...current,[key]:value}));
+ const gloves=isGloveName(form.name);
  const advanced=form.saleMode==='advanced';
  const packaged=['pack','both'].includes(form.saleMode);
  const baseUnit=advanced?form.unit:'pieza';
@@ -65,7 +66,10 @@ export default function QuickHardwareCreate({categories,onClose,onSave,purchaseD
  return <AppModal title="Agregar producto" onClose={close} onSubmit={submit}
   actions={<><Button color="inherit" disabled={busy} onClick={close}>Cancelar</Button><Button type="submit" variant="contained" disableElevation disabled={busy}>{purchaseDraft?'Agregar a la compra':busy?'Guardando…':'Guardar producto'}</Button></>}>
   <fieldset disabled={busy}>
-   <Field label="Nombre comercial" required maxLength={200} value={form.name} onChange={e=>set('name',e.target.value)}/>
+   <Field label="Nombre comercial" required maxLength={200} value={form.name} onChange={e=>{
+    const name=e.target.value;
+    setForm(current=>({...current,name,...(isGloveName(name)?{saleMode:'piece'}:{})}));
+   }}/>
    <div className="row gx-2">
     <div className="col-sm-6"><Field label="Categoría" required={purchaseDraft} value={form.hardwareCategoryId??''} onChange={e=>set('hardwareCategoryId',e.target.value||null)}>
      <option value="">{purchaseDraft?'Selecciona categoría':'Sin categoría'}</option>{categories.filter(c=>c.active).map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
@@ -73,21 +77,21 @@ export default function QuickHardwareCreate({categories,onClose,onSave,purchaseD
     <div className="col-sm-6"><Field label="Forma de venta" value={form.saleMode} onChange={e=>{
      setForm(current=>({...current,saleMode:e.target.value,...(current.unit!=='pieza'?{minimum:''}:{})}));
     }}>
-     {modes.filter(([value])=>!purchaseDraft||value!=='advanced').map(([value,label])=><option key={value} value={value}>{label}</option>)}
+     {modes.filter(([value])=>gloves?value==='piece':!purchaseDraft||value!=='advanced').map(([value,label])=><option key={value} value={value}>{gloves?'Solo por par':label}</option>)}
     </Field></div>
    </div>
    {packaged&&number('packSize','Piezas por paquete',{min:'2',required:true})}
    {!purchaseDraft&&<label className="form-check mb-2"><input className="form-check-input" type="checkbox" checked={form.pricePending} onChange={e=>set('pricePending',e.target.checked)}/>Precio pendiente</label>}
    {!advanced&&!form.pricePending&&<div className="row gx-2">
     {packaged&&<div className="col-sm">{price('packPrice','Precio por paquete (MXN)')}</div>}
-    {form.saleMode!=='pack'&&<div className="col-sm">{price('piecePrice','Precio por pieza (MXN)')}</div>}
+    {form.saleMode!=='pack'&&<div className="col-sm">{price('piecePrice',gloves?'Precio por par (MXN)':'Precio por pieza (MXN)')}</div>}
    </div>}
    {advanced&&<>
     <Field label="Unidad de inventario" value={form.unit} onChange={e=>{
      setForm(current=>({...current,unit:e.target.value,minimum:''}));
      setSpecialInitial(emptyProductInitial());
     }}>
-     {hardwarePresentationUnits.filter(unit=>unit!=='paquete').map(unit=><option key={unit}>{unit}</option>)}
+     {hardwarePresentationUnits.filter(unit=>!['paquete','par'].includes(unit)).map(unit=><option key={unit}>{unit}</option>)}
     </Field>
     {form.presentations.map((row,index)=><section key={row.id} className="border rounded p-2 mb-2" aria-label={`Presentación ${index+1}`}>
      <Field label="Nombre de presentación (opcional)" value={row.name} onChange={e=>changePresentation(index,{name:e.target.value})}/>

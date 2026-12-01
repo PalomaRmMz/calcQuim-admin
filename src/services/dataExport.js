@@ -156,10 +156,20 @@ function productSheets(ctx) {
         const stockValue = supplyStock ? numeric(supplyStock.totalLiters) : stock?.presentationStock?.length ? null :
             stock?.unit === p.unit ? numeric(stock?.quantity) : null;
         const stockByFormat = list(stock?.presentationStock).map(format => `${format.name}: ${format.balance}`).join("\n");
+        const availableStock = stockValue == null ? "Dato desconocido" : supplyStock ? "Envases cerrados (L)" : "Saldo en unidad base";
         const base = { module: moduleLabels[module], category: fields.category, name: p.displayName, productId: p.id, available: availability };
-        if (module === "LIMPIEZA") commercial.push({ ...base, line: fields.line, presentation: unitLabel(p.unit), unit: unitLabel(p.unit), price, wholesalePrice, priceState: price == null ? "Sin configurar" : "Configurado" });
-        for (const format of forSale) commercial.push({ ...base, module: module === "supply" ? moduleLabels.LIMPIEZA : base.module,
-            line: "No aplica", presentation: format.name, unit: unit(format), price: format.price, priceState: "Configurado" });
+        if (module === "LIMPIEZA") commercial.push({ ...base, line: fields.line, presentation: unitLabel(p.unit), unit: unitLabel(p.unit), price, wholesalePrice, priceState: price == null ? "Sin configurar" : "Configurado", stockValue, stockUnit: unitLabel(p.unit), stockState: availableStock });
+        for (const format of forSale) {
+            const split = list(stock?.presentationStock).find(row => row.presentationId === format.id);
+            const physical = split ? numeric(split.balance) : null;
+            const sameCount = !supplyStock && Number(format.factor) === 1 && forSale.length === 1;
+            const sealedSupply = supplyStock && numeric(supplyStock.bottleLiters) === numeric(format.factor) ? numeric(supplyStock.closed) : null;
+            commercial.push({ ...base, module: module === "supply" ? moduleLabels.LIMPIEZA : base.module,
+                line: "No aplica", presentation: format.name, unit: unit(format), price: format.price, priceState: "Configurado",
+                stockValue: physical ?? sealedSupply ?? stockValue,
+                stockUnit: physical != null || sealedSupply != null || sameCount ? unit(format) : unitLabel(p.unit),
+                stockState: physical != null || sealedSupply != null ? "Saldo de la presentación" : availableStock });
+        }
         return {
             ...p, ...fields, module: moduleLabels[module], supplyType: module === "supply" ? source ? mode(source.sourcingType) : "Relación inválida" : "No aplica",
             price, individualPrice: p.price, priceGroup: group?.name, wholesalePrice, wholesaleState,
@@ -173,14 +183,14 @@ function productSheets(ctx) {
         try { validateService(service); } catch { continue; }
         for (const option of laundryOptions(service)) {
             const price = service.priceMode === "custom" ? null : option.full ?? Number(service.price) + (service.addons || []).filter(a => option.addons.includes(a.id)).reduce((sum, a) => sum + Number(a.price), 0);
-            commercial.push({ module: "Servicios de lavandería", productId: service.id, name: service.name, category: "Lavandería", line: "No aplica", presentation: option.label, unit: service.unit, price, halfPrice: option.half, priceState: price == null ? "Por cotización" : "Configurado", available: "Sí" });
+            commercial.push({ module: "Servicios de lavandería", productId: service.id, name: service.name, category: "Lavandería", line: "No aplica", presentation: option.label, unit: service.unit, price, halfPrice: option.half, priceState: price == null ? "Por cotización" : "Configurado", available: "Sí", stockState: "No aplica" });
         }
     }
-    const commercialCols = [col("module", "Módulo"), id("productId", "ID producto o servicio"), col("name", "Nombre comercial", "text", 35), col("category", "Categoría"), col("line", "Línea"), col("presentation", "Presentación", "text", 36), col("unit", "Unidad comercial"), cash("price", "Precio de venta (MXN)"), cash("halfPrice", "Media carga (MXN)"), col("priceState", "Estado del precio"), cash("wholesalePrice", "Mayoreo (MXN)"), col("available", "Disponible")];
+    const commercialCols = [col("module", "Módulo"), col("name", "Nombre comercial", "text", 35), col("category", "Categoría"), col("line", "Línea"), col("presentation", "Presentación", "text", 36), col("unit", "Unidad comercial"), cash("price", "Precio de venta (MXN)"), cash("halfPrice", "Media carga (MXN)"), col("priceState", "Estado del precio"), cash("wholesalePrice", "Mayoreo (MXN)"), col("available", "Disponible"), num("stockValue", "Existencia"), col("stockUnit", "Unidad de existencias"), col("stockState", "Estado de existencias")];
     const productCols = [id("id", "ID producto"), col("module", "Módulo"), col("displayName", "Producto", "text", 35), col("name", "Nombre interno", "text", 30), ...classificationCols, col("supplyType", "Tipo de insumo"), id("inventorySupplyId", "ID insumo"), col("unit", "Unidad comercial"), col("baseUnit", "Unidad base"), col("formats", "Presentaciones y tarifas", "text", 56), cash("price", "Precio de venta (MXN)"), cash("individualPrice", "Precio individual registrado"), col("priceType", "Tipo de precio"), cash("wholesalePrice", "Mayoreo (MXN)"), col("wholesaleState", "Estado de mayoreo"), id("priceGroupId", "ID grupo de precio"), col("priceGroup", "Grupo de precio"), col("state", "Estado"), col("available", "Disponible"), num("stockValue", "Existencia"), col("stockState", "Estado de existencias"), col("stockByFormat", "Existencias por presentación", "text", 36), notes, ...timestamps, ...relations];
     return [
         sheet("PRODUCTOS", productCols, sort(rows, ["module", "category", "line", "name"])),
-        sheet("CATÁLOGO COMERCIAL", commercialCols, sort(commercial, ["module", "category", "name", "presentation"]), "Derivados"),
+        sheet("CATÁLOGO COMERCIAL", [id("productId", "ID producto o servicio"), ...commercialCols], sort(commercial, ["module", "category", "name", "presentation"]), "Derivados"),
         sheet("CATEGORÍAS", [id("id", "ID categoría"), col("name", "Categoría", "text", 30), col("colorKey", "Color elegido"), col("useAsProductPrefix", "Usar como prefijo visual"), col("state", "Estado"), num("productCount", "Cantidad de productos")], sort(categories.map(c => ({ ...c, useAsProductPrefix: yes(c.useAsProductPrefix), state: active(c.active), productCount: products.filter(p => p.categoryId === c.id).length })), ["name"])),
         sheet("LÍNEAS", [id("id", "ID línea"), col("name", "Línea", "text", 30), id("categoryId", "ID categoría"), col("category", "Categoría"), col("state", "Estado"), num("productCount", "Cantidad de productos"), ...relations], sort(productLines.map(l => checked("ProductLine", l.id, () => ({ ...l, category: lookup("categories", l.categoryId, "ProductLine", l.id, "categoryId", true)?.name || "No encontrada", state: active(l.active), productCount: products.filter(p => p.lineId === l.id).length }))), ["category", "name"])),
         sheet("GRUPOS DE PRECIO", [id("id", "ID grupo"), col("name", "Grupo de precio", "text", 30), cash("price", "Precio (MXN)"), col("state", "Estado"), num("productCount", "Cantidad de productos")], sort(priceGroups.map(g => ({ ...g, state: active(g.active), productCount: products.filter(p => p.priceGroupId === g.id).length })), ["name"])),
@@ -387,3 +397,10 @@ function build(snapshot, scope) {
 export const buildProductsExportData = snapshot => build(snapshot, "products");
 export const buildProcurementExportData = snapshot => build(snapshot, "procurement");
 export const buildFullBackupExportData = snapshot => build(snapshot, "full");
+export function buildCommercialExportData(snapshot) {
+    const catalog = productSheets(exportContext(snapshot)).find(sheet => sheet.name === "CATÁLOGO COMERCIAL");
+    const columns = catalog.columns.filter(column => column.key !== "productId");
+    const rows = catalog.rows.filter(row => row.available === "Sí" && (row.price > 0 || row.priceState === "Por cotización"))
+        .map(row => Object.fromEntries(columns.map(column => [column.key, row[column.key]])));
+    return { scope: "commercial", capturedAt: snapshot.capturedAt, issueCount: 0, sheets: [{ ...catalog, columns, rows }] };
+}

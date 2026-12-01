@@ -101,6 +101,40 @@ test('una sesión no verificable impide detener servicios y se reabren las escri
   assert.equal(gate.status().closed,false);
 });
 
+test('el diagnóstico distingue heartbeat vencido y conserva capturas desconocidas o pendientes',()=>{
+  let time=1000;
+  const gate=createMaintenance({now:()=>time,heartbeatTimeoutMs:30000});
+  const old=randomUUID(), active=randomUUID(), legacy=randomUUID();
+  const send=body=>{
+    let code=200;
+    const res={set(){return this;},json(){},sendStatus(status){code=status;}};
+    gate.session({body},res);
+    return code;
+  };
+  send({id:old,pending:true});
+  send({id:legacy});
+  time+=31000;
+  send({id:active,pending:false});
+  assert.deepEqual(gate.inspect().map(row=>[row.id,row.client,row.connection,row.pending]),[
+    [old,'Web','heartbeat_vencido',true],
+    [legacy,'Web','heartbeat_vencido',null],
+    [active,'Web','heartbeat_reciente',false],
+  ]);
+  assert.equal(gate.inspect()[0].createdAt,1000);
+  assert.equal(gate.inspect()[0].lastHeartbeatAt,1000);
+  const {epoch}=gate.begin();
+  assert.equal(send({id:old,release:true,pending:true,acknowledge:epoch}),409);
+  assert.equal(send({id:legacy,release:true,acknowledge:epoch}),409);
+  assert.equal(send({id:active,release:true,pending:false}),409);
+  assert.equal(send({id:active,release:true,pending:false,acknowledge:epoch}),200);
+  assert.equal(send({id:active,pending:false}),410);
+  assert.equal(send({id:active,release:true,pending:false,acknowledge:epoch}),200);
+  assert.equal(gate.status().unresolved,2);
+  assert.throws(()=>gate.seal(proven(epoch)),/drenaje/);
+  assert.equal(send({id:old,release:true,pending:false,acknowledge:epoch}),200);
+  assert.equal(gate.status().unresolved,1);
+});
+
 test('una respuesta incierta al reabrir no inicia una reversión potencialmente disruptiva',async()=>{
   const gate=createMaintenance();
   await assert.rejects(runMaintenanceTransition({

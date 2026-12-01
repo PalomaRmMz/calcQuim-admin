@@ -5,6 +5,7 @@ const formats = { money: '"$"#,##0.00;[Red]("$"#,##0.00)', number: "#,##0.######
 const fileDate = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 export function exportFileName(workbook) {
     if (workbook.scope === 'generalCatalog') return `CalcQuim_Catalogo_General_${workbook.capturedAt.toLocaleDateString('en-CA', { timeZone: 'America/Mexico_City' })}.xlsx`;
+    if (workbook.scope === 'commercial') return `CalcQuim_Catalogo_Comercial_${workbook.capturedAt.toLocaleDateString('en-CA', { timeZone: 'America/Mexico_City' })}.xlsx`;
     return `CalcQuim_${{ inventory: "Existencias_y_reposicion", products: "Productos", procurement: "Compras", full: "Respaldo_Completo" }[workbook.scope]}_${fileDate(workbook.capturedAt)}.xlsx`;
 }
 

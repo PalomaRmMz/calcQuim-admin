@@ -2,6 +2,7 @@ import {validateLaundryPricing,calculateLaundryLoad} from './laundryPricing.mjs'
 import {isRecharge,RECHARGE_ACTIVITY} from './phoneRecharge.mjs';
 import {reportedCollection} from './reportPayment.mjs';
 import {productActivity} from './activityScope.mjs';
+import {hardwarePresentationUnits,isGloveName} from './hardwareCreation.mjs';
 export const COMMERCE_VERSION='fullclean-commerce-v1';
 export const ACTIVITIES=['LIMPIEZA','JARCERIA','LAVANDERIA'];
 export const saleActivityLabels={
@@ -28,7 +29,10 @@ export function validatePresentation(p,products){
  const owner=products.find(x=>sameId(x.id,p?.productId));
  const supply=!!owner?.inventorySupplyId&&p?.supplyInventory===true&&p.unit==='botella'&&p.purchaseEnabled===false&&p.integerOnly===true;
  if(!p?.id||!p.name?.trim()||p.name.length>200||(!supply&&owner?.activity!=='JARCERIA'))fail('Selecciona un artículo de jarcería y nombre de presentación.');
- if(!['pieza','paquete','kg','gramo','bolsa','envase','botella'].includes(p.unit))fail('Unidad comercial inválida.');
+ if(!hardwarePresentationUnits.includes(p.unit))fail('Unidad comercial inválida.');
+ if(owner?.activity==='JARCERIA'&&isGloveName(owner.name)&&(p.active||p.unit==='par')&&
+    (p.unit!=='par'||!['pieza','par'].includes(p.baseUnit)||Number(p.factor)!==1||p.integerOnly!==true))
+  fail('Los guantes requieren una presentación de un par entero con factor 1.');
  decimal(p.factor);decimal(p.price,2,false);
  if(p.baseUnit!==products.find(x=>sameId(x.id,p.productId))?.unit)fail('Unidad base inconsistente.');
  if(typeof p.integerOnly!=='boolean'||typeof p.active!=='boolean')fail('Define fraccionamiento y estado.');
@@ -52,7 +56,7 @@ export function makeCommerceLine(choice,tariff,mode,value,id,options={}){
  const custom=s?.priceMode==='custom';
  if(!custom&&mode!=='quantity')fail('Captura la cantidad de esta presentación o servicio.');
  const quantity=custom?1:Number(String(value).replace(',','.'));decimal(custom?'1':value);
- if((p?.integerOnly||s?.unit==='carga'&&!s.loadPricing||s?.unit==='servicio')&&!Number.isInteger(quantity))fail('La cantidad debe ser entera.');
+ if((p?.integerOnly||p?.unit==='par'||s?.unit==='carga'&&!s.loadPricing||s?.unit==='servicio')&&!Number.isInteger(quantity))fail('La cantidad debe ser entera.');
  const selected=options.addons||[];if(!Array.isArray(selected)||new Set(selected).size!==selected.length)fail('Adicionales inválidos.');
  const addons=selected.map(key=>(s?.addons||[]).find(a=>a.id===key)||fail('Adicional no disponible.'));
  if(p&&selected.length)fail('El producto no admite adicionales.');

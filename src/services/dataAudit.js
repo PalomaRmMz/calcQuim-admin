@@ -96,10 +96,11 @@ export function auditCalcQuim(snapshot, today = localDate()) {
     for (const p of collections.presentations) {
         const owner = ref("products", p.productId, "Presentation", p.id, "productId", true);
         if (!owner) continue;
+        const outdatedPair = isGlove(owner) && p.active && p.unit !== "par";
         try { validatePresentation(p, [owner]); }
-        catch (error) { add("ALTO", "Product", owner.id, "presentations", error.message, p.id); }
-        if (isGlove(owner) && p.active && (p.saleEnabled !== false || p.purchaseEnabled !== false) && p.unit !== "par") {
-            add("MEDIO", "Product", owner.id, "presentations.unit", "La unidad comercial de guantes debe ser par", p.id);
+        catch (error) {
+            add(outdatedPair ? "MEDIO" : "ALTO", "Product", owner.id,
+                outdatedPair ? "presentations.unit" : "presentations", error.message, p.id);
         }
     }
     for (const service of collections.services) {

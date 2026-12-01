@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { unzipSync, strFromU8 } from "fflate";
 import { collectExportSnapshot } from "../src/services/exportSnapshot.js";
-import { buildProductsExportData, buildProcurementExportData, buildFullBackupExportData } from "../src/services/dataExport.js";
+import { buildProductsExportData, buildProcurementExportData, buildFullBackupExportData, buildCommercialExportData } from "../src/services/dataExport.js";
 import { generateWorkbookBlob, exportFileName } from "../src/services/excelExport.js";
 import { STORAGE_KEYS } from "../src/services/catalogStorage.js";
 import { saveSupplier, saveSupply, savePurchase, addSupplierPrice, voidPurchase } from "../src/services/procurementDomain.js";
@@ -90,6 +90,13 @@ test("auditoría por módulo y Excel comercial conservan incidencias reales, pre
     assert.equal(sheet(workbook, "RESUMEN").rows.at(-1).numberValue, issues.length);
     const files = unzipSync(new Uint8Array(await (await generateWorkbookBlob(workbook)).arrayBuffer()));
     assert.match(strFromU8(files["xl/workbook.xml"]), /CATÁLOGO COMERCIAL/);
+    const commercialWorkbook = buildCommercialExportData(data);
+    assert.equal(commercialWorkbook.sheets.length, 1);
+    assert.ok(commercialWorkbook.sheets[0].columns.every(column => !['productId', 'supplier', 'cost'].includes(column.key)));
+    const commercialGlove = commercialWorkbook.sheets[0].rows.find(row => row.name === hardware.name);
+    assert.equal(commercialGlove.stockValue, 3);
+    assert.equal(commercialGlove.stockUnit, "par");
+    assert.ok(!commercialWorkbook.sheets[0].rows.some(row => row.name === base.name));
     assert.deepEqual(data, before);
 });
 
