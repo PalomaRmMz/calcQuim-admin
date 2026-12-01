@@ -138,6 +138,18 @@ test('exportación separa artículos, fuentes, relaciones y economía sin duplic
     assert.deepEqual(supplyModelIssues(d, products), []);
     assert.ok(!auditCalcQuim(snapshot).some(i => i.entity === 'SupplyItem' || i.entity === 'Abastecimiento'));
 });
+test('exportación de compra normalizada valida la conversión del producto de la fuente', () => {
+    const procurement = purchase(link(source(setup())));
+    const item = procurement.purchases[0].items[0];
+    const snapshot = { products, procurement, capturedAt: new Date('2026-12-01T12:00:00Z') };
+    const productIssues = () => buildProcurementExportData(snapshot).sheets.find(s => s.name === 'INCONSISTENCIAS').rows
+        .filter(row => row.entity === 'PurchaseItem' && row.relation === 'productId');
+    item.productId = 1;
+    assert.deepEqual(productIssues(), []);
+    item.productId = 2;
+    assert.equal(productIssues().length, 1);
+    assert.match(productIssues()[0].problem, /no coincide con la alternativa/);
+});
 test('detector encuentra referencias inexistentes, duplicados y rendimientos inválidos', () => {
     let d = purchase(quote(link(source(setup()))));
     d = structuredClone(d); d.supplyConversions.push({ ...d.supplyConversions[0], id: 'duplicate', yield: rule(0, 20) });

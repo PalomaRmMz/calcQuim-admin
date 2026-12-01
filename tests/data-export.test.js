@@ -6,6 +6,11 @@ import { buildProductsExportData, buildProcurementExportData, buildFullBackupExp
 import { generateWorkbookBlob, exportFileName } from "../src/services/excelExport.js";
 import { STORAGE_KEYS } from "../src/services/catalogStorage.js";
 import { saveSupplier, saveSupply, savePurchase, addSupplierPrice, voidPurchase } from "../src/services/procurementDomain.js";
+import { auditCalcQuim } from "../src/services/dataAudit.js";
+import { commerceChoices, makeCommerceLine } from "../src/domain/commerce.mjs";
+import { captureUnit } from "../src/domain/webSaleCapture.mjs";
+import { officialServices } from "../src/domain/officialLaundryServices.mjs";
+import { makeRechargeLine } from "../src/domain/phoneRecharge.mjs";
 
 function memoryStorage(initial = {}) {
     const values = new Map(Object.entries(initial));
@@ -26,6 +31,67 @@ function fixture() {
 }
 const sheet = (workbook, name) => workbook.sheets.find(s => s.name === name);
 const snapshot = storage => collectExportSnapshot(storage, new Date("2026-09-15T18:00:00Z"));
+
+test("auditoría por módulo y Excel comercial conservan incidencias reales, precios y unidades", async () => {
+    const cleaning = { id: 1, name: "Cloro", categoryId: 1, unit: "litro", active: true, priceGroupId: 1 };
+    const hardware = { id: 72, name: "Guantes Sponya", activity: "JARCERIA", hardwareCategoryId: "1", unit: "pieza", active: true };
+    const base = { id: 153, name: "Base interna", inventorySupplyId: "base", unit: "litro", active: true, available: true };
+    const glove = { id: "glove", productId: hardware.id, name: "Par", unit: "pieza", baseUnit: "pieza", factor: 1, price: 19, active: true, integerOnly: true };
+    const data = {
+        products: [cleaning, { ...cleaning, id: 2, name: "Sin categoría", categoryId: "" },
+            hardware, { ...hardware, id: 73, name: "Cepillo", hardwareCategoryId: null }, base],
+        categories: [{ id: 1, name: "Cloros" }], productLines: [],
+        priceGroups: [{ id: 1, name: "Cloro", price: 20, wholesalePrice: 16 }],
+        procurement: { hardwareCategories: [{ id: 1, name: "Accesorios" }], presentations: [glove],
+            purchasedItems: [{ id: "base", name: base.name, sourcingType: "BASE" }], services: officialServices },
+        inventory: { products: [{ productId: 72, unit: "pieza", quantity: "3" }], supplies: [{ productId: "153", totalLiters: "0" }] },
+        capturedAt: new Date("2026-12-01T12:00:00Z"),
+    };
+    const choices = commerceChoices(data);
+    const service = choices.find(choice => choice.refId === "fc:service:lavado");
+    const presentation = choices.find(choice => choice.refId === glove.id);
+    const laundryLine = makeCommerceLine(service, service.tariffs[0], "quantity", "1", "laundry");
+    const gloveLine = makeCommerceLine(presentation, presentation.tariffs[0], "quantity", "2", "gloves");
+    assert.equal(captureUnit(presentation.tariffs[0]), "par");
+    assert.equal(gloveLine.baseQuantity, 2);
+    assert.equal(gloveLine.amount, 38);
+    const saleItems = [laundryLine, gloveLine, makeRechargeLine("20", "recharge"),
+        { ...laundryLine, id: "unknown", reference: { kind: "service", id: "fc:service:unknown" }, serviceId: "fc:service:unknown" },
+        { id: "missing", productId: 999, name: "Huérfano", quantity: 1, unit: "litro", price: 5, amount: 5 },
+        { id: "bad-kind", productId: 1, reference: { kind: "unknown", id: 1 }, name: "Desconocido", quantity: 1, unit: "litro", price: 5, amount: 5 }];
+    data.sales = [{ id: "sale", origin: "WEB", date: "2026-12-01", items: saleItems, total: saleItems.reduce((sum, line) => sum + line.amount, 0) }];
+    const before = structuredClone(data);
+    const issues = auditCalcQuim(data, "2026-12-01");
+    assert.deepEqual(issues.map(i => [i.id, i.relation]), [
+        [2, "categoryId"], [73, "hardwareCategoryId"], [72, "presentations.unit"],
+        ["unknown", "reference"], ["missing", "productId"], ["bad-kind", "reference"],
+    ]);
+    const workbook = buildProductsExportData(data);
+    const products = sheet(workbook, "PRODUCTOS").rows;
+    const byId = id => products.find(p => p.id === id);
+    assert.equal(byId("1").relationState, "Correcta");
+    assert.equal(byId("1").wholesalePrice, 16);
+    assert.equal(byId("2").category, "Sin configurar");
+    assert.equal(byId("72").category, "Accesorios");
+    assert.equal(byId("72").line, "No aplica");
+    assert.equal(byId("72").unit, "par");
+    assert.equal(byId("72").baseUnit, "pieza");
+    assert.equal(byId("72").stockValue, 3);
+    assert.equal(byId("73").relationState, "Revisar");
+    assert.equal(byId("153").category, "No aplica");
+    assert.equal(byId("153").stockValue, 0);
+    assert.equal(byId("153").relationState, "Correcta");
+    const commercial = sheet(workbook, "CATÁLOGO COMERCIAL").rows;
+    assert.equal(commercial.find(r => r.productId === "72").price, 19);
+    assert.ok(commercial.some(r => r.productId === "fc:service:lavado" && r.halfPrice > 0));
+    assert.ok(!commercial.some(r => r.productId === "153"));
+    assert.equal(workbook.issueCount, issues.length);
+    assert.equal(sheet(workbook, "INCONSISTENCIAS").rows.length, issues.length);
+    assert.equal(sheet(workbook, "RESUMEN").rows.at(-1).numberValue, issues.length);
+    const files = unzipSync(new Uint8Array(await (await generateWorkbookBlob(workbook)).arrayBuffer()));
+    assert.match(strFromU8(files["xl/workbook.xml"]), /CATÁLOGO COMERCIAL/);
+    assert.deepEqual(data, before);
+});
 
 test("casos 1–5: entidades, relaciones y renglones separados; exportación de todo el módulo", () => {
     const { storage } = fixture();

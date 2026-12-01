@@ -29,6 +29,7 @@ export function dataRouter(service,mode='synthetic') {
   });
   const {run,read}=createDataController(service);
   r.get('/dataset',read);
+  r.get('/reports/export-snapshot',async(_req,res)=>res.json(await service.exportSnapshot()));
   r.get('/web-activation/plan',async(_req,res)=>{const snapshot=await service.read();res.json({...webActivationPlan(snapshot.data),revision:snapshot.revision,generation:snapshot.generation});});
   r.get('/commerce/import-preview',async(req,res)=>res.json(commercialImport((await service.read()).data,{activity:req.query.activity},true)));
   if(mode!=='operational')r.get('/commerce/reports',async(req,res)=>res.json(commerceReport((await service.read()).data.sales,req.query.from,req.query.to)));

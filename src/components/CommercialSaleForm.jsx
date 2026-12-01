@@ -5,7 +5,7 @@ import {makeLine,money,repriceLines,requestBody,total} from '../../server/src/mo
 import {COMMERCE_VERSION} from '../domain/commerce.mjs';
 import {laundryOptions} from '../domain/laundryPricing.mjs';
 import {assertSaleDraftGeneration} from '../domain/saleDraftGuard.mjs';
-import {captureUnit,hardwareAmountQuantity,physicalQuantity,suggestedPhysical,webCaptureChoices,withWebPhysical} from '../domain/webSaleCapture.mjs';
+import {captureUnit,suggestedPhysical,webCaptureChoices,withWebPhysical} from '../domain/webSaleCapture.mjs';
 import {paymentAmounts,WEB_PAYMENT_POLICY} from '../domain/webPayment.mjs';
 import {wholesaleSettings} from '../domain/wholesalePricing.mjs';
 import {unitLabel} from '../utils/units.js';
@@ -17,7 +17,10 @@ import '../styles/components/SaleFormModal.css';
 const discreteUnits=new Set(['pieza','rollo','paquete','envase','botella','bolsa']);
 const wholeQuantity=tariff=>tariff?.presentation?.integerOnly??discreteUnits.has(captureUnit(tariff));
 const selectedTariff=(choices,row)=>choices.get(row.choiceKey)?.tariffs.find(tariff=>tariff.key===row.tariffKey);
-const showsPhysical=(row,tariff)=>row.mode==='amount'&&Boolean(tariff)&&!tariff.service;
+const fixedQuantity=(choice,tariff)=>choice?.activity==='JARCERIA'||Boolean(tariff?.presentation);
+const allowsModeSelection=(choice,tariff)=>Boolean(tariff)&&!fixedQuantity(choice,tariff)&&!tariff.service;
+const captureMode=(row,choice,tariff)=>fixedQuantity(choice,tariff)?'quantity':row.mode;
+const showsPhysical=(row,choice,tariff)=>allowsModeSelection(choice,tariff)&&row.mode==='amount';
 const rechargeChoice={key:RECHARGE_KEY,kind:PHONE_RECHARGE,name:RECHARGE_NAME,displayName:RECHARGE_NAME,tariffs:[]};
 
 function calculateTicket(rows,choices){
@@ -31,15 +34,12 @@ function calculateTicket(rows,choices){
   if(!tariff){errors.set(row.id,'Selecciona una tarifa disponible.');continue;}
   if(!row.value){errors.set(row.id,'Captura una cantidad o importe.');continue;}
   try{
-   const {service,presentation}=tariff;
-   const mode=presentation?'quantity':row.mode;
-   const value=presentation&&row.mode==='amount'?hardwareAmountQuantity(tariff,row.value):row.value;
+   const {service}=tariff;
+   const mode=captureMode(row,choice,tariff);
+   const value=row.value;
    if(mode==='quantity'&&wholeQuantity(tariff)&&!Number.isInteger(Number(value)))throw Error('Captura unidades enteras.');
    if(service?.id==='fc:service:especial'&&!row.description.trim())throw Error('Describe brevemente el trabajo.');
-   draft.push(makeLine(choice,tariff,mode,value,row.id,null,{addons:row.addons,description:row.description}));
-   if(presentation&&row.mode==='amount'&&row.physical&&physicalQuantity(row.physical)!==physicalQuantity(value)){
-    errors.set(row.id,'Confirma la cantidad equivalente al importe o cambia a Cantidad para vender otra cantidad.');
-   }
+   draft.push(makeLine(choice,tariff,mode,value,row.id,null,{addons:row.addons,description:row.description,webWholesale:choice.webWholesale}));
   }catch(error){errors.set(row.id,error.message);}
  }
  const byId=new Map(rows.map(row=>[row.id,row]));
@@ -88,9 +88,14 @@ export default function CommercialSaleForm({snapshot,onSave,onClose,onRefresh}){
  if(selectingRecharge&&rechargeAmount)try{makeRechargeLine(rechargeAmount,'preview');}catch(error){rechargeError=error.message;}
  const canAdd=selection&&!busy&&rows.length<200&&(!selectingRecharge||rechargeAmount&&!rechargeError);
  const invalidMessage=rows.map(row=>({row,message:errors.get(row.id)})).find(entry=>entry.message);
- const showPhysicalColumn=rows.some(row=>showsPhysical(row,selectedTariff(choiceByKey,row)));
+ const showPhysicalColumn=rows.some(row=>showsPhysical(row,choiceByKey.get(row.choiceKey),selectedTariff(choiceByKey,row)));
  const showDescriptionColumn=rows.some(row=>selectedTariff(choiceByKey,row)?.service?.priceMode==='custom');
  const showProductColumns=rows.some(row=>row.choiceKey!==RECHARGE_KEY);
+ const showModeColumn=rows.some(row=>{
+  const choice=choiceByKey.get(row.choiceKey);
+  const tariff=selectedTariff(choiceByKey,row);
+  return allowsModeSelection(choice,tariff)||(tariff?.service&&laundryOptions(tariff.service).length>1&&tariff.service.priceMode!=='custom');
+ });
 
  function add(){
   if(!canAdd)return;
@@ -98,7 +103,7 @@ export default function CommercialSaleForm({snapshot,onSave,onClose,onRefresh}){
   if(!choice)return;
   const tariff=choice.tariffs.length===1?choice.tariffs[0]:null;
   const row={id:crypto.randomUUID(),choiceKey:choice.key,displayName:choice.displayName,
-   tariffKey:tariff?.key??'',mode:tariff?.service?.priceMode==='custom'?'amount':'quantity',
+   tariffKey:tariff?.key??'',mode:selectingRecharge||tariff?.service?.priceMode==='custom'?'amount':'quantity',
    value:selectingRecharge?rechargeAmount:'',physical:'',addons:tariff?.service?laundryOptions(tariff.service)[0]?.addons??[]:[],description:''};
   setRows(current=>[...current,row]);
   setSelection(null);
@@ -161,14 +166,14 @@ export default function CommercialSaleForm({snapshot,onSave,onClose,onRefresh}){
    </div>
    {rows.length>0&&<div className="table-responsive sale-items sale-ticket-scroll">
     <table className={`table align-middle sale-ticket-table ${showPhysicalColumn?'sale-ticket-table-physical':''}`}>
-     <thead><tr><th scope="col">Concepto</th>{showProductColumns?<><th scope="col">Modo</th><th scope="col">Cantidad / importe</th></>:<th scope="col">Importe</th>}
+     <thead><tr><th scope="col">Concepto</th>{showModeColumn&&<th scope="col">Modo</th>}<th scope="col">{showProductColumns?(rows.every(row=>fixedQuantity(choiceByKey.get(row.choiceKey),selectedTariff(choiceByKey,row)))?'Cantidad':'Cantidad / importe'):'Importe'}</th>
       {showPhysicalColumn&&<th scope="col">Cantidad física</th>}{showDescriptionColumn&&<th scope="col">Descripción</th>}
       <th scope="col" className="sale-ticket-subtotal">Subtotal</th><th scope="col"><span className="visually-hidden">Eliminar</span></th></tr></thead>
      <tbody>{rows.map(row=>{
       const choice=choiceByKey.get(row.choiceKey),tariff=choice?.tariffs.find(t=>t.key===row.tariffKey),line=lineById.get(row.id);
       if(choice?.kind===PHONE_RECHARGE)return <tr key={row.id}>
        <th scope="row" className="sale-ticket-name">{RECHARGE_NAME}</th>
-       <td colSpan={1+Number(showProductColumns)+Number(showPhysicalColumn)+Number(showDescriptionColumn)}>
+       <td colSpan={1+Number(showModeColumn)+Number(showPhysicalColumn)+Number(showDescriptionColumn)}>
         <label className="d-block">Importe de la recarga<input className="form-control form-control-sm" inputMode="decimal"
          value={row.value} disabled={busy} onChange={event=>update(row.id,{value:event.target.value})}/></label>
        </td>
@@ -176,8 +181,8 @@ export default function CommercialSaleForm({snapshot,onSave,onClose,onRefresh}){
        <td><button type="button" className="sale-remove" aria-label={`Eliminar ${RECHARGE_NAME}`} disabled={busy}
         onClick={()=>{setRows(current=>current.filter(item=>item.id!==row.id));setError('');}}>×</button></td>
       </tr>;
-      const service=tariff?.service,custom=service?.priceMode==='custom',amount=row.mode==='amount';
-      const unit=unitLabel(captureUnit(tariff)),physical=showsPhysical(row,tariff);
+      const service=tariff?.service,custom=service?.priceMode==='custom',amount=captureMode(row,choice,tariff)==='amount';
+      const unit=unitLabel(captureUnit(tariff)),physical=showsPhysical(row,choice,tariff);
       const step=amount?'0.01':service?.loadPricing?.step??(wholeQuantity(tariff)||service?.unit==='carga'||service?.unit==='servicio'?'1':'0.000001');
       const physicalStep=wholeQuantity(tariff)?'1':'0.000001';
       const options=service&&!custom?laundryOptions(service):[];
@@ -190,15 +195,15 @@ export default function CommercialSaleForm({snapshot,onSave,onClose,onRefresh}){
          <option value="">Selecciona tarifa</option>{choice.tariffs.map(t=><option key={t.key} value={t.key}>{money(t.price)} / {captureUnit(t)}</option>)}
         </select>}
        </th>
-       <td>{service?options.length>1?<select className="form-select form-select-sm" aria-label={`Modalidad de ${title}`} disabled={busy}
+       {showModeColumn&&<td>{service?options.length>1?<select className="form-select form-select-sm" aria-label={`Modalidad de ${title}`} disabled={busy}
         value={laundryOption?.key??''} onChange={event=>update(row.id,{addons:options.find(option=>option.key===event.target.value)?.addons??[]})}>
         {options.map(option=><option key={option.key} value={option.key}>{option.label}</option>)}
-       </select>:null:<div className="sale-ticket-modes" role="group" aria-label={`Modo de ${title}`}>
+       </select>:null:allowsModeSelection(choice,tariff)&&<div className="sale-ticket-modes" role="group" aria-label={`Modo de ${title}`}>
         {[['quantity','Cantidad'],['amount','Monto']].map(([mode,label])=><label key={mode}>
-         <input type="radio" name={`sale-mode-${row.id}`} checked={row.mode===mode} disabled={busy||mode==='amount'&&(tariff?.price===0||tariff?.presentation?.supplyInventory)}
+         <input type="radio" name={`sale-mode-${row.id}`} checked={row.mode===mode} disabled={busy||mode==='amount'&&tariff.price===0}
           onChange={()=>update(row.id,{mode,value:'',physical:''})}/>{label}
         </label>)}
-       </div>}</td>
+       </div>}</td>}
        <td><div className="sale-ticket-value">
         {amount&&<span aria-hidden="true">$</span>}
         <input type="number" className="form-control form-control-sm" min={step} step={step}
@@ -210,13 +215,13 @@ export default function CommercialSaleForm({snapshot,onSave,onClose,onRefresh}){
          <input type="number" className="form-control form-control-sm" min={physicalStep} step={physicalStep}
           inputMode={physicalStep==='1'?'numeric':'decimal'} disabled={busy}
           aria-label={`Cantidad física confirmada de ${title}`}
-          value={row.physical||(tariff.presentation?line?.quantity:line?.webPhysicalQuantity?.quantity)||''}
+          value={row.physical||line?.webPhysicalQuantity?.quantity||''}
           onChange={event=>update(row.id,{physical:event.target.value})}/>
         <span aria-hidden="true">{unit}</span>
        </div>}</td>}
        {showDescriptionColumn&&<td>{custom&&<input className="form-control form-control-sm" aria-label={`Descripción de ${title}`} placeholder="Descripción" maxLength={200}
         value={row.description} disabled={busy} onChange={event=>update(row.id,{description:event.target.value})}/>}</td>}
-       <td className="sale-ticket-subtotal">{line?money(line.amount):'—'}</td>
+       <td className="sale-ticket-subtotal">{line?money(line.amount):'—'}{line?.priceTier==='wholesale'&&<small className="sale-wholesale d-block">Mayoreo · {money(line.price)}/L</small>}</td>
        <td><button type="button" className="sale-remove" aria-label={`Eliminar ${title}`} disabled={busy}
         onClick={()=>{setRows(current=>current.filter(item=>item.id!==row.id));setError('');}}>×</button></td>
       </tr>;

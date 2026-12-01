@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { catalogChoices, PRICING_VERSION } from './catalog.mjs';
 import { makeLine, total, repriceLines } from './sale.mjs';
 import { localDate } from '../../../src/utils/salesUtils.js';
-import { WHOLESALE_VERSION, wholesaleEnabled } from '../../../src/domain/wholesalePricing.mjs';
+import { WEB_WHOLESALE_AGGREGATION, WHOLESALE_VERSION, wholesaleEnabled, webWholesaleFields } from '../../../src/domain/wholesalePricing.mjs';
 import {hasPhysicalSaleLine,isRecharge,makeRechargeLine,PHONE_RECHARGE,RECHARGE_KEY,rechargeOnlyCorrection} from '../../../src/domain/phoneRecharge.mjs';
 
 export function createMobileSale(sales, input, catalog, sequence = 0, {webRecharge=false}={}) {
@@ -24,7 +24,8 @@ export function createMobileSale(sales, input, catalog, sequence = 0, {webRechar
     if (!choice) throw new Error('La referencia comercial ya no está disponible.');
     const tariff = choice.tariffs.find(t => t.key === row.tariffKey);
     if (!tariff || (tariff.pricingVersion!==WHOLESALE_VERSION && tariff.price !== row.price) || tariff.unit !== row.unit) throw new Error('Cambió la tarifa o unidad. Revisa el renglón.');
-    const line = makeLine(choice, tariff, row.entryMode, row.value, randomUUID(),row.confirmedQuantity);
+    const line = makeLine(choice, tariff, row.entryMode, row.value, randomUUID(),row.confirmedQuantity,{webWholesale:input.origin==='WEB'&&choice.kind==='product'
+      ?webWholesaleFields(catalog.products.find(product=>String(product.id)===String(choice.refId))):null});
     return { ...line, activity:'LIMPIEZA', lineType:'physical', productId: choice.kind === 'product' ? choice.refId : null, group: { id: choice.key, name: choice.name }, pendingBreakdown: choice.kind !== 'product' || row.entryMode === 'amount' };
   });
   items=repriceLines(items);
@@ -51,7 +52,8 @@ export function correctMobileSale(sales, id, input) {
     if(old.commerceVersion)return historicalCommerceLine(old,input.values[ordinal],input.serviceOptions?.[ordinal]||{});
     const tariff = { key: old.tariffKey, price: old.normalPrice ?? old.price, unit: old.unit, productIds: old.eligibleProductIds, ...(old.pricingVersion===WHOLESALE_VERSION?{pricingVersion:old.pricingVersion,wholesalePrice:old.wholesalePrice,amountPolicy:old.amountPolicy,priceSource:old.priceSource,priceSourceId:old.priceSourceId}: {}) };
     const choice = { kind: old.reference.kind, refId: old.reference.id, name: old.name, context: old.context, tariffs: [tariff] };
-    const updated = { ...old, ...makeLine(choice, tariff, old.entryMode, input.values[ordinal], old.id,input.confirmedQuantities?.[ordinal]??(String(input.values[ordinal])===String(old.capturedValue)?old.confirmedQuantity:null)) };
+    const updated = { ...old, ...makeLine(choice, tariff, old.entryMode, input.values[ordinal], old.id,input.confirmedQuantities?.[ordinal]??(String(input.values[ordinal])===String(old.capturedValue)?old.confirmedQuantity:null),{webWholesale:old.aggregationVersion===WEB_WHOLESALE_AGGREGATION
+      ?{aggregationVersion:old.aggregationVersion,wholesaleEligible:old.wholesaleEligible,wholesaleLineId:old.wholesaleLineId}:null}) };
     if (!old.pricingVersion) return {...calculateHistoricalItems([{...updated,pricingVersion:undefined}])[0],pricingVersion:undefined};
     return updated;
   });

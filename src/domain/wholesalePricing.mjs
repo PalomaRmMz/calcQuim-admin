@@ -1,3 +1,6 @@
+import {productActivity} from './activityScope.mjs';
+import {isRecharge} from './phoneRecharge.mjs';
+
 export const WHOLESALE_VERSION = 'admin-sales-wholesale-v2';
 export const AMOUNT_POLICIES = ['wholesale-threshold', 'normal-threshold', 'require-liters'];
 export const wholesaleSettings = data => data?.wholesalePricing ?? data?.procurement?.wholesalePricing ?? null;
@@ -35,7 +38,7 @@ export function calculateWholesaleItem(item, context = {}) {
     const normal = scaled(normalPrice, 2, 'Precio normal');
     const configured = validWholesalePrice(item.wholesalePrice, normalPrice);
     const wholesale = configured == null ? null : scaled(configured, 2, 'Precio de mayoreo');
-    const liters = ['litro', 'litros', 'l'].includes(String(item.unit).trim().toLowerCase());
+    const liters = context.liters ?? isLiter(item.unit);
     const policy = item.amountPolicy || 'require-liters';
     if (!AMOUNT_POLICIES.includes(policy)) throw new Error('Política de captura por importe pendiente de configuración.');
     const raw = item.entryMode === 'amount' ? item.requestedAmount : item.quantity;
@@ -68,20 +71,113 @@ export function calculateWholesaleItem(item, context = {}) {
         subtotal: number(amountCents) / 100, discount: 0, discountRate: 0, pricingWarning: warning };
 }
 
-// Aggregate only an official price source. Visual categories/lines and identical
-// numeric rates never establish membership of a price group.
+export const WEB_WHOLESALE_AGGREGATION = 'cleaning-line-or-rates-v1';
+
+export function webWholesaleFields(product) {
+    return {
+        aggregationVersion: WEB_WHOLESALE_AGGREGATION,
+        wholesaleEligible: Boolean(product && productActivity(product) === 'LIMPIEZA' && !product.inventorySupplyId),
+        wholesaleLineId: product?.lineId ?? null,
+    };
+}
+
+const isLiter = unit => ['litro', 'litros', 'l'].includes(String(unit).trim().toLowerCase());
+const gcd = (a,b) => b ? gcd(b,a%b) : a;
+const add = ([an,ad],[bn,bd]) => {
+    const n=an*bd+bn*ad,d=ad*bd,g=gcd(n,d);
+    return [n/g,d/g];
+};
+const zero = [0n,1n];
+const reachesThreshold = ([n,d]) => n >= 10n*d;
+
+function calculateWebWholesale(rows) {
+    if(!rows.length)return [];
+    const buckets=new Map();
+    const volumes=rows.map(({item},index)=>{
+        const price=item.normalPrice??item.price;
+        const normal=scaled(price,2,'Precio normal');
+        const configured=validWholesalePrice(item.wholesalePrice,price);
+        const wholesale=configured==null?null:scaled(configured,2,'Precio de mayoreo');
+        const eligible=item.wholesaleEligible===true&&isLiter(item.unit)&&!item.commerceVersion&&!isRecharge(item);
+        const membership=[];
+        if(eligible){
+            if(item.wholesaleLineId!=null)membership.push('line:'+item.wholesaleLineId);
+            if(wholesale!=null)membership.push('rates:'+normal+':'+wholesale);
+            if(!membership.length)membership.push('row:'+index);
+        }
+        for(const key of membership){
+            if(!buckets.has(key))buckets.set(key,[]);
+            buckets.get(key).push(index);
+        }
+        const amount=item.entryMode==='amount';
+        const raw=amount?item.requestedAmount:item.quantity;
+        if(!eligible||raw==null||raw==='')return {membership,regular:zero,discounted:zero,canDiscount:false,amount,hasValue:false};
+        if(!amount){
+            const volume=[scaled(raw,6,'Cantidad'),1000000n];
+            return {membership,regular:volume,discounted:volume,canDiscount:wholesale!=null,amount,hasValue:true};
+        }
+        const cents=scaled(raw,2,'Importe');
+        if(normal<=0n||cents<=0n)throw Error('El importe y la tarifa deben ser positivos.');
+        let regular=[cents,normal],discounted=[cents,wholesale??normal],confirmed=null;
+        if(item.confirmedQuantity!=null&&item.confirmedQuantity!==''){
+            const micro=scaled(item.confirmedQuantity,6,'Cantidad física confirmada');
+            if(micro<=0n)throw Error('Confirma una cantidad física positiva.');
+            confirmed={normal:cents*1000000n===micro*normal,wholesale:wholesale!=null&&cents*1000000n===micro*wholesale};
+            regular=discounted=[micro,1000000n];
+        }
+        return {membership,regular,discounted,canDiscount:wholesale!=null,amount,confirmed,hasValue:true};
+    });
+
+    const totalsFor=tiers=>new Map([...buckets].map(([key,members])=>[key,members.reduce(
+        (sum,index)=>add(sum,tiers[index]?volumes[index].discounted:volumes[index].regular),zero)]));
+    const qualifies=(row,totals)=>row.membership.some(key=>reachesThreshold(totals.get(key)));
+    // Propagate threshold eligibility from each bound. Volume only increases
+    // with wholesale, so each row can switch once in either direction.
+    function bound(start){
+        let tiers=volumes.map(row=>row.canDiscount&&start);
+        for(;;){
+            const totals=totalsFor(tiers);
+            const next=volumes.map(row=>row.canDiscount&&qualifies(row,totals));
+            if(next.every((tier,index)=>tier===tiers[index]))return tiers;
+            tiers=next;
+        }
+    }
+    const low=bound(false),high=bound(true);
+    const valid = tiers => volumes.every((row,index)=>!row.confirmed||row.confirmed[tiers[index]?'wholesale':'normal']);
+    const lowValid=valid(low),highValid=valid(high);
+    if(!lowValid&&!highValid)throw Error('La cantidad física confirmada no coincide con el importe, la tarifa y los litros acumulados.');
+    let tiers=lowValid?low:high;
+    if(lowValid&&highValid){
+        const decisions=volumes.flatMap((row,index)=>{
+            if(!row.amount||row.confirmed||low[index]===high[index])return [];
+            const mixed=row.membership.some(key=>buckets.get(key).some(n=>!volumes[n].amount&&volumes[n].hasValue));
+            const policy=rows[index].item.amountPolicy||'require-liters';
+            if(mixed||policy==='require-liters')throw Error('Importe ambiguo entre menudeo y mayoreo. Confirma los litros de los renglones por monto.');
+            return [policy];
+        });
+        if(new Set(decisions).size>1)throw Error('Importe ambiguo. Confirma los litros de los renglones por monto.');
+        if(decisions.includes('wholesale-threshold'))tiers=high;
+    }
+    const totals=totalsFor(tiers);
+    return rows.map(({item,index},n)=>{
+        const row=volumes[n],tier=tiers[n]?'wholesale':'normal';
+        return {index,item:calculateWholesaleItem(item,{tier,groupQualifies:qualifies(row,totals),liters:row.membership.length>0})};
+    });
+}
+
+// Keep the original price-source rule for Android and historical snapshots.
 export function calculateWholesaleItems(items) {
-    const buckets = new Map(), result = [...items];
+    const buckets = new Map(), result = [...items], webRows=[];
     items.forEach((item,index)=>{
         if(item.pricingVersion !== WHOLESALE_VERSION) return;
+        if(item.aggregationVersion===WEB_WHOLESALE_AGGREGATION){webRows.push({item,index});return;}
         const liters=['litro','litros','l'].includes(String(item.unit).trim().toLowerCase());
         const source=item.priceSourceId ?? (item.priceSource==='individual' ? item.productId ?? item.reference?.id : null);
         const key=liters && source!=null ? item.priceSource+':'+source : 'row:'+index;
         if(!buckets.has(key))buckets.set(key,[]);
         buckets.get(key).push({item,index});
     });
-    const gcd=(a,b)=>b?gcd(b,a%b):a;
-    const add=(a,b)=>{const n=a[0]*b[1]+b[0]*a[1],d=a[1]*b[1],g=gcd(n,d);return[n/g,d/g];};
+    for(const {index,item} of calculateWebWholesale(webRows))result[index]=item;
     for(const rows of buckets.values()) {
         const first=rows[0].item,normal=scaled(first.normalPrice??first.price,2,'Precio normal');
         const configured=validWholesalePrice(first.wholesalePrice,first.normalPrice??first.price);

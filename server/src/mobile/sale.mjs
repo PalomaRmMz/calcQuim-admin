@@ -1,7 +1,7 @@
 import {COMMERCE_VERSION,makeCommerceLine} from '../../../src/domain/commerce.mjs';
 import { calculateItems } from './adminSales.mjs';
 import { PRICING_VERSION } from './catalog.mjs';
-import { WHOLESALE_VERSION } from '../../../src/domain/wholesalePricing.mjs';
+import { calculateWholesaleItem, WHOLESALE_VERSION } from '../../../src/domain/wholesalePricing.mjs';
 import {isRecharge} from '../../../src/domain/phoneRecharge.mjs';
 import {commercialCents,moneyCents} from '../../../src/domain/webPayment.mjs';
 
@@ -16,7 +16,10 @@ export function makeLine(choice, tariff, entryMode, value, id, confirmedQuantity
   const decimals=entryMode==='amount'?2:6;
   const scaled=raw=>{const [whole,fraction='']=raw.split('.');return BigInt(whole)*10n**BigInt(decimals)+BigInt(fraction.padEnd(decimals,'0'));};
   if(scaled(text)>BigInt(Number.MAX_SAFE_INTEGER)||scaled(String(Number(text)))!==scaled(text)||scaled(Number(text).toFixed(decimals))!==scaled(text))throw new Error('El valor supera la precisión exacta admitida.');
-  const result = calculateItems([{ price: tariff.price, unit: tariff.unit, entryMode, quantity: Number(text), requestedAmount: entryMode === 'amount' ? Number(text) : null, ...(tariff.pricingVersion===WHOLESALE_VERSION?{pricingVersion:WHOLESALE_VERSION,normalPrice:tariff.price,wholesalePrice:tariff.wholesalePrice,amountPolicy:tariff.amountPolicy,priceSource:tariff.priceSource,priceSourceId:tariff.priceSourceId}: {}) }])[0];
+  const item = { price: tariff.price, unit: tariff.unit, entryMode, quantity: Number(text), requestedAmount: entryMode === 'amount' ? Number(text) : null, ...(tariff.pricingVersion===WHOLESALE_VERSION?{pricingVersion:WHOLESALE_VERSION,normalPrice:tariff.price,wholesalePrice:tariff.wholesalePrice,amountPolicy:tariff.amountPolicy,priceSource:tariff.priceSource,priceSourceId:tariff.priceSourceId}: {}) };
+  const result=options.webWholesale&&item.pricingVersion===WHOLESALE_VERSION
+    ?calculateWholesaleItem({...item,...options.webWholesale},{tier:'normal'})
+    :calculateItems([item])[0];
   if (!Number.isFinite(result.quantity) || !Number.isSafeInteger(Math.round(result.amount * 100)) || result.amount < 0 || (tariff.price > 0 && result.amount === 0)) throw new Error('Valor fuera de rango o menor a un centavo.');
   return { ...result, confirmedQuantity, id, reference: { kind: choice.kind, id: choice.refId }, name: choice.name, context: choice.context, tariffKey: tariff.key, capturedValue: text, eligibleProductIds: [...tariff.productIds] };
 }

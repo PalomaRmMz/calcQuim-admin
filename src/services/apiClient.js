@@ -9,6 +9,7 @@ export function createApiClient(fetcher = fetch, keyStore = null, mode='syntheti
     }
     return {
         async read() { snapshot = await responseJson(await fetcher('/api/v1/dataset')); return snapshot; },
+        async readExportSnapshot() { return responseJson(await fetcher('/api/v1/reports/export-snapshot')); },
         async command(name, args) {
             if (busy) return { ok: false, message: 'Espera a que termine la operación anterior.' };
             if (!snapshot) return { ok: false, message: 'Carga los datos antes de guardar.' };

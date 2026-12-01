@@ -11,8 +11,7 @@ export default function ExportExcelButton({ scope = "full", children = "Exportar
         if (busy) return;
         setBusy(true); onBusy?.(true); setMessage(""); setFailed(false);
         try {
-            // Capture synchronously, before loading the XLSX chunk or any await.
-            const snapshot = persistence ? persistence.exportSnapshot() : collectExportSnapshot();
+            const snapshot = persistence ? await persistence.exportSnapshot(scope) : collectExportSnapshot();
             const [{ buildProductsExportData, buildProcurementExportData, buildFullBackupExportData }, { exportWorkbook }] = await Promise.all([import("../services/dataExport.js"), import("../services/excelExport.js")]);
             const build = { products: buildProductsExportData, procurement: buildProcurementExportData, full: buildFullBackupExportData }[scope];
             const result = await exportWorkbook(build(snapshot));

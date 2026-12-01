@@ -7,7 +7,7 @@ import {migrate} from '../src/db/migrate.mjs';
 import {createDatasetService} from '../src/services/dataset.mjs';
 import {catalogChoices,PRICING_VERSION,searchChoices} from '../src/mobile/catalog.mjs';
 import {makeLine,requestBody} from '../src/mobile/sale.mjs';
-import {hardwareAmountQuantity,webCaptureChoices} from '../../src/domain/webSaleCapture.mjs';
+import {webCaptureChoices} from '../../src/domain/webSaleCapture.mjs';
 import {localDate} from '../../src/utils/salesUtils.js';
 
 test('QA registra una recepción terminada y una salida por SKU sin revisiones ni duplicados',async()=>{
@@ -46,8 +46,8 @@ test('QA registra una recepción terminada y una salida por SKU sin revisiones n
   const receipt=(await service.purchaseInventory()).rows[0];
   assert.equal(receipt.state,'applied');
   const snapshot=await service.read();
-  const exactQuantity=hardwareAmountQuantity(green.tariffs[0],'60');
-  const saleBody={...requestBody({lines:[makeLine(green,green.tariffs[0],'quantity',exactQuantity,'qa',null)],payment:'Efectivo'},{...snapshot,pricingVersion:PRICING_VERSION}),commerceVersion:'fullclean-commerce-v1'};
+  const saleBody={...requestBody({lines:[makeLine(green,green.tariffs[0],'quantity','2','qa',null)],payment:'Efectivo'},{...snapshot,pricingVersion:PRICING_VERSION}),commerceVersion:'fullclean-commerce-v1'};
+  await assert.rejects(save('createCommercialSale',{...saleBody,items:[{...saleBody.items[0],entryMode:'amount',value:'60'}]}),/Captura la cantidad/);
   await save('createCommercialSale',saleBody);
   const saved=await service.read();
   const sale=saved.data.sales[0],inventory=await service.inventory();

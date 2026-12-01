@@ -47,6 +47,11 @@ export function collectExportSnapshot(storage = localStorage, capturedAt = new D
         procurement[name] = list(envelope[name]);
     }
     if (!hasEnvelope) procurement.purchases = legacy;
+    for (const name of ["hardwareCategories", "presentations", "services"]) {
+        if (!Object.hasOwn(envelope, name)) continue;
+        if (!Array.isArray(envelope[name]) || envelope[name].some(entry => !isRecord(entry))) issue(STORAGE_KEYS.procurement, `Registros inválidos en ${name}`);
+        procurement[name] = list(envelope[name]);
+    }
     if (envelope.supplyModelVersion != null) procurement.supplyModelVersion = envelope.supplyModelVersion;
     if (envelope.supplyMigration) procurement.supplyMigration = envelope.supplyMigration;
     for (const name of ["version", "supplyConfigurationVersion"]) if (envelope[name] != null) metadata.push({ key: `procurement.${name}`, origin: "Metadato", value: envelope[name] });

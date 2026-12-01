@@ -44,6 +44,17 @@ export function createDatasetService(pool, schema='calcquim_sandbox',purpose='sy
     purchaseInventory:()=>transaction(async c=>purchaseInventoryView(c,(await read(c)).data),true),
     operations:()=>transaction(async c=>{const snapshot=await read(c);return {data:snapshot.data,revision:snapshot.revision,inventory:await readInventory(c,snapshot.data),purchases:await purchaseInventoryView(c,snapshot.data)};},true),
     inventory:()=>transaction(async c=>readInventory(c,(await read(c)).data),true),
+    exportSnapshot:()=>transaction(async c=>{
+      const {data,revision}=await read(c);
+      const {products,supplies}=await readInventory(c,data);
+      return {
+        data,revision,
+        inventory:{
+          products:products.map(({productId,unit,quantity,presentationStock})=>({productId,unit,quantity,presentationStock})),
+          supplies:supplies?.map(({productId,totalLiters})=>({productId,totalLiters})),
+        },
+      };
+    },true),
     inventoryOperationStatus:key=>transaction(async c=>{
       const row=(await c.query('SELECT request_hash,response FROM idempotency_requests WHERE request_key=$1',[key])).rows[0];
       return row ? {requestHash:row.request_hash,response:row.response} : null;

@@ -9,6 +9,11 @@ import { catalogProductPrice } from "./catalogValidation.js";
 import { procurementAnalytics } from "../utils/purchaseAnalytics.js";
 import { calculateEffectiveCost, outputForPurchase, SOURCING_TYPES, validDate, yieldValid, validateSupplyConfiguration, supplyIdentity } from "../utils/procurementUtils.js";
 import { unitLabel, convertQuantity } from "../utils/units.js";
+import { productRates, validWholesalePrice } from "../domain/wholesalePricing.mjs";
+import { laundryOptions } from "../domain/laundryPricing.mjs";
+import { validateService } from "../domain/commerce.mjs";
+import { classifiedBy, productModule } from "./productExportDomain.js";
+import { webHardwareSaleUnit } from "../domain/webHardwarePresentationName.mjs";
 
 const col = (key, label, type = "text", width = 22) => ({ key, label, type, width });
 const id = (key, label) => col(key, label, "text", 25);
@@ -38,9 +43,9 @@ const yieldFields = snapshot => ({ yieldKnown: snapshot.sourcingType === "READY_
 function exportContext(snapshot) {
     const issues = [...(snapshot.issues || []), ...auditCalcQuim(snapshot)];
     const problem = (entity, recordId, relation, value, message, observation = "") => issues.push({ type: "Integridad", entity, id: recordId, relation, value: text(value), problem: message, observation });
-    const collections = { products: list(snapshot.products), categories: list(snapshot.categories), productLines: list(snapshot.productLines), priceGroups: list(snapshot.priceGroups), sales: list(snapshot.sales), ...Object.fromEntries(["suppliers", "supplyItems", "supplierPrices", "purchases", "purchasedItems", "supplyConversions"].map(k => [k, list(snapshot.procurement?.[k])])) };
+    const collections = { products: list(snapshot.products), categories: list(snapshot.categories), productLines: list(snapshot.productLines), priceGroups: list(snapshot.priceGroups), sales: list(snapshot.sales), ...Object.fromEntries(["suppliers", "supplyItems", "supplierPrices", "purchases", "purchasedItems", "supplyConversions", "hardwareCategories", "presentations", "services"].map(k => [k, list(snapshot.procurement?.[k])])) };
     if (snapshot.procurement?.supplyModelVersion === 2) collections.supplyItems = collections.supplyItems.map(source => joinedSupply(snapshot.procurement, source));
-    collections.products = collections.products.map(p => ({ ...p, displayName: getProductDisplayName(p, collections.categories, collections.productLines) }));
+    collections.products = collections.products.map(p => ({ ...p, displayName: productModule(p) === "LIMPIEZA" ? getProductDisplayName(p, collections.categories, collections.productLines) : p.name }));
     const indexes = Object.fromEntries(Object.entries(collections).map(([name, records]) => {
         const index = new Map();
         for (const record of records) index.set(text(record.id), [...(index.get(text(record.id)) || []), record]);
@@ -55,23 +60,32 @@ function exportContext(snapshot) {
         }
     }
     function lookup(name, value, entity, recordId, field, required = false) {
+        // Product relations already go through the module-aware audit.
+        const report = entity === "Product" ? () => {} : problem;
         if (value == null || value === "") {
-            if (required) problem(entity, recordId, field, value, "Referencia ausente");
+            if (required) report(entity, recordId, field, value, "Referencia ausente");
             return null;
         }
         const matches = indexes[name].get(text(value)) || [];
         if (matches.length !== 1) {
-            problem(entity, recordId, field, value, matches.length ? "Referencia ambigua" : "Referencia huérfana");
+            report(entity, recordId, field, value, matches.length ? "Referencia ambigua" : "Referencia huérfana");
             return null;
         }
-        if (matches[0].id !== value) problem(entity, recordId, field, value, "Tipo de ID incompatible", "El nombre se muestra por coincidencia única; el ID original no se modifica.");
+        if (matches[0].id !== value && name !== "hardwareCategories") report(entity, recordId, field, value, "Tipo de ID incompatible", "El nombre se muestra por coincidencia única; el ID original no se modifica.");
         return matches[0];
     }
     function classification(product, entity, recordId) {
+        if (product && productModule(product) === "supply") return { category: "No aplica", line: "No aplica" };
+        if (product && productModule(product) === "JARCERIA") {
+            const categoryId = product.hardwareCategoryId;
+            const category = lookup("hardwareCategories", categoryId, entity, recordId, "hardwareCategoryId");
+            return { categoryId, category: category?.name || (categoryId == null || categoryId === "" ? "Sin configurar" : "Relación inválida"), line: "No aplica" };
+        }
         const category = lookup("categories", product?.categoryId, entity, recordId, "categoryId");
         const line = lookup("productLines", product?.lineId, entity, recordId, "lineId");
-        if (line && line.categoryId !== product?.categoryId) problem(entity, recordId, "lineId / categoryId", product?.lineId, "La línea no pertenece a la categoría del producto");
-        return { categoryId: product?.categoryId, category: category?.name || "Sin categoría", lineId: product?.lineId, line: line?.name || "Sin línea" };
+        const wrongCategory = line && String(line.categoryId) !== String(category?.id);
+        if (wrongCategory && entity !== "Product") problem(entity, recordId, "lineId / categoryId", product?.lineId, "La línea no pertenece a la categoría del producto");
+        return { categoryId: product?.categoryId, category: category?.name || (product?.categoryId == null || product.categoryId === "" ? "Sin configurar" : "Relación inválida"), lineId: product?.lineId, line: wrongCategory ? "Relación inválida" : line?.name || (product?.lineId == null || product.lineId === "" ? "Sin configurar" : "Relación inválida") };
     }
     function nestedRecords(value, entity, recordId, field, optional = false) {
         if (value == null && optional) return [];
@@ -87,7 +101,7 @@ function exportContext(snapshot) {
     function checked(entity, recordId, fn) {
         const start = issues.length;
         const row = fn();
-        const found = issues.slice(start);
+        const found = [...issues.slice(start)];
         return { ...row, relationState: found.length ? "Revisar" : "Correcta", observation: found.map(i => `${i.relation}: ${i.problem}`).join("; "), entity, recordId };
     }
     function sheet(name, columns, rows, kind = "Persistidos") {
@@ -112,16 +126,65 @@ function exportContext(snapshot) {
 }
 
 function productSheets(ctx) {
-    const { products, categories, productLines, priceGroups, lookup, classification, checked, sheet } = ctx;
+    const { products, categories, hardwareCategories, productLines, priceGroups, lookup, classification, checked, sheet } = ctx;
+    const commercial = [];
+    const inventory = new Map(list(ctx.snapshot.inventory?.products).map(row => [text(row.productId), row]));
+    const supplies = new Map(list(ctx.snapshot.inventory?.supplies).map(row => [text(row.productId), row]));
+    const moduleLabels = { LIMPIEZA: "Productos de limpieza", JARCERIA: "Jarcería", supply: "Insumos de producción" };
     const rows = products.map(p => checked("Product", p.id, () => {
+        const module = productModule(p);
+        const fields = classification(p, "Product", p.id);
         const group = lookup("priceGroups", p.priceGroupId, "Product", p.id, "priceGroupId");
-        return { ...p, ...classification(p, "Product", p.id), price: catalogProductPrice(p, priceGroups), individualPrice: p.price, priceGroup: group?.name, priceType: p.priceGroupId != null ? "Grupo de precio" : p.price == null ? "Sin precio" : "Individual", state: active(p.active), available: yes(p.available ?? true), unit: unitLabel(p.unit) };
+        const source = module === "supply" ? lookup("purchasedItems", p.inventorySupplyId, "Product", p.id, "inventorySupplyId") : null;
+        const price = module === "LIMPIEZA" ? catalogProductPrice(p, group ? [group] : []) : null;
+        const rates = productRates(p, group ? [group] : []);
+        let wholesalePrice = null;
+        let wholesaleState = module === "LIMPIEZA" ? "Sin configurar" : "No aplica";
+        if (module === "LIMPIEZA" && rates.wholesalePrice != null) {
+            try {
+                wholesalePrice = validWholesalePrice(rates.wholesalePrice, price);
+                if (wholesalePrice != null) wholesaleState = "Configurado";
+            } catch { wholesaleState = "Configuración inválida"; }
+        }
+        const formats = ctx.presentations.filter(format => text(format.productId) === text(p.id));
+        const forSale = formats.filter(format => format.active === true && format.saleEnabled !== false && numeric(format.price) > 0);
+        const availability = p.active === false || p.available === false ? "No" : p.active === true ? "Sí" : "Dato desconocido";
+        const unit = format => unitLabel(webHardwareSaleUnit(format));
+        const units = [...new Set((forSale.length ? forSale : formats).map(unit))];
+        const stock = inventory.get(text(p.id));
+        const supplyStock = supplies.get(text(p.id));
+        const stockValue = supplyStock ? numeric(supplyStock.totalLiters) : stock?.presentationStock?.length ? null :
+            stock?.unit === p.unit ? numeric(stock?.quantity) : null;
+        const stockByFormat = list(stock?.presentationStock).map(format => `${format.name}: ${format.balance}`).join("\n");
+        const base = { module: moduleLabels[module], category: fields.category, name: p.displayName, productId: p.id, available: availability };
+        if (module === "LIMPIEZA") commercial.push({ ...base, line: fields.line, presentation: unitLabel(p.unit), unit: unitLabel(p.unit), price, wholesalePrice, priceState: price == null ? "Sin configurar" : "Configurado" });
+        for (const format of forSale) commercial.push({ ...base, module: module === "supply" ? moduleLabels.LIMPIEZA : base.module,
+            line: "No aplica", presentation: format.name, unit: unit(format), price: format.price, priceState: "Configurado" });
+        return {
+            ...p, ...fields, module: moduleLabels[module], supplyType: module === "supply" ? source ? mode(source.sourcingType) : "Relación inválida" : "No aplica",
+            price, individualPrice: p.price, priceGroup: group?.name, wholesalePrice, wholesaleState,
+            priceType: p.priceGroupId != null ? group ? "Grupo de precio" : "Relación inválida" : p.price != null ? "Individual" : forSale.length ? "Por presentación" : module === "supply" ? "No aplica" : "Sin configurar",
+            state: active(p.active), available: availability, unit: module === "LIMPIEZA" ? unitLabel(p.unit) : units.join(", ") || (module === "supply" ? "No aplica" : "Sin configurar"),
+            baseUnit: unitLabel(p.unit), stockValue, stockState: stockByFormat ? "Por presentación" : stockValue == null ? "Dato desconocido" : supplyStock ? "Envases cerrados (L)" : "Saldo en unidad base",
+            stockByFormat, formats: formats.map(format => `${format.name} · ${unit(format)} · factor ${format.factor} · ${format.active === true ? "Activa" : "Inactiva"} · ${format.saleEnabled === false ? "Sin venta" : numeric(format.price) == null ? "Precio sin configurar" : "$" + Number(format.price).toFixed(2)}`).join("\n") || (module === "supply" ? "No aplica" : "Sin configurar"),
+        };
     }));
+    for (const service of ctx.services.filter(s => s.active === true)) {
+        try { validateService(service); } catch { continue; }
+        for (const option of laundryOptions(service)) {
+            const price = service.priceMode === "custom" ? null : option.full ?? Number(service.price) + (service.addons || []).filter(a => option.addons.includes(a.id)).reduce((sum, a) => sum + Number(a.price), 0);
+            commercial.push({ module: "Servicios de lavandería", productId: service.id, name: service.name, category: "Lavandería", line: "No aplica", presentation: option.label, unit: service.unit, price, halfPrice: option.half, priceState: price == null ? "Por cotización" : "Configurado", available: "Sí" });
+        }
+    }
+    const commercialCols = [col("module", "Módulo"), id("productId", "ID producto o servicio"), col("name", "Nombre comercial", "text", 35), col("category", "Categoría"), col("line", "Línea"), col("presentation", "Presentación", "text", 36), col("unit", "Unidad comercial"), cash("price", "Precio de venta (MXN)"), cash("halfPrice", "Media carga (MXN)"), col("priceState", "Estado del precio"), cash("wholesalePrice", "Mayoreo (MXN)"), col("available", "Disponible")];
+    const productCols = [id("id", "ID producto"), col("module", "Módulo"), col("displayName", "Producto", "text", 35), col("name", "Nombre interno", "text", 30), ...classificationCols, col("supplyType", "Tipo de insumo"), id("inventorySupplyId", "ID insumo"), col("unit", "Unidad comercial"), col("baseUnit", "Unidad base"), col("formats", "Presentaciones y tarifas", "text", 56), cash("price", "Precio de venta (MXN)"), cash("individualPrice", "Precio individual registrado"), col("priceType", "Tipo de precio"), cash("wholesalePrice", "Mayoreo (MXN)"), col("wholesaleState", "Estado de mayoreo"), id("priceGroupId", "ID grupo de precio"), col("priceGroup", "Grupo de precio"), col("state", "Estado"), col("available", "Disponible"), num("stockValue", "Existencia"), col("stockState", "Estado de existencias"), col("stockByFormat", "Existencias por presentación", "text", 36), notes, ...timestamps, ...relations];
     return [
-        sheet("PRODUCTOS", [id("id", "ID producto"), col("displayName", "Producto", "text", 30), col("name", "Nombre interno", "text", 30), ...classificationCols, col("unit", "Unidad"), cash("price", "Precio de venta (MXN)"), cash("individualPrice", "Precio individual registrado"), col("priceType", "Tipo de precio"), id("priceGroupId", "ID grupo de precio"), col("priceGroup", "Grupo de precio"), col("state", "Estado"), col("available", "Disponible"), notes, ...timestamps, ...relations], sort(rows, ["category", "line", "name"])),
+        sheet("PRODUCTOS", productCols, sort(rows, ["module", "category", "line", "name"])),
+        sheet("CATÁLOGO COMERCIAL", commercialCols, sort(commercial, ["module", "category", "name", "presentation"]), "Derivados"),
         sheet("CATEGORÍAS", [id("id", "ID categoría"), col("name", "Categoría", "text", 30), col("colorKey", "Color elegido"), col("useAsProductPrefix", "Usar como prefijo visual"), col("state", "Estado"), num("productCount", "Cantidad de productos")], sort(categories.map(c => ({ ...c, useAsProductPrefix: yes(c.useAsProductPrefix), state: active(c.active), productCount: products.filter(p => p.categoryId === c.id).length })), ["name"])),
         sheet("LÍNEAS", [id("id", "ID línea"), col("name", "Línea", "text", 30), id("categoryId", "ID categoría"), col("category", "Categoría"), col("state", "Estado"), num("productCount", "Cantidad de productos"), ...relations], sort(productLines.map(l => checked("ProductLine", l.id, () => ({ ...l, category: lookup("categories", l.categoryId, "ProductLine", l.id, "categoryId", true)?.name || "No encontrada", state: active(l.active), productCount: products.filter(p => p.lineId === l.id).length }))), ["category", "name"])),
         sheet("GRUPOS DE PRECIO", [id("id", "ID grupo"), col("name", "Grupo de precio", "text", 30), cash("price", "Precio (MXN)"), col("state", "Estado"), num("productCount", "Cantidad de productos")], sort(priceGroups.map(g => ({ ...g, state: active(g.active), productCount: products.filter(p => p.priceGroupId === g.id).length })), ["name"])),
+        ...(hardwareCategories.length ? [sheet("CATEGORÍAS DE JARCERÍA", [id("id", "ID categoría"), col("name", "Categoría", "text", 30), col("state", "Estado"), num("productCount", "Cantidad de productos")], sort(hardwareCategories.map(c => ({ ...c, state: active(c.active), productCount: products.filter(p => classifiedBy(p) === "hardwareCategoryId" && text(p.hardwareCategoryId) === text(c.id)).length })), ["name"]))] : []),
     ];
 }
 
@@ -148,7 +211,12 @@ function purchaseRows(ctx, records, prefix = "Vigente") {
                 const product = lookup("products", productId, "PurchaseItem", item.id, "productId", productId != null);
                 const supplier = lookup("suppliers", p.supplierId, "PurchaseItem", item.id, "supplierId", true);
                 if (supply && supply.supplierId !== p.supplierId) problem("PurchaseItem", item.id, "supplyItemId", item.supplyItemId, "La alternativa pertenece a otro proveedor");
-                if (supply && productId != null && supply.outputProductId !== productId) problem("PurchaseItem", item.id, "productId", productId, "El producto no coincide con la alternativa");
+                if (supply && productId != null) {
+                    const matches = ctx.snapshot.procurement?.supplyModelVersion === 2
+                        ? ctx.supplyConversions.some(conversion => conversion.purchasedItemId === supply.purchasedItemId && conversion.outputProductId === productId)
+                        : supply.outputProductId === productId;
+                    if (!matches) problem("PurchaseItem", item.id, "productId", productId, "El producto no coincide con la alternativa");
+                }
                 const cost = calculateEffectiveCost({ price: item.total, priceQuantity: item.quantity, priceUnit: item.unit, yield: item.yield, targetUnit: item.productUnitSnapshot || item.yield?.outputUnit });
                 const obtained = outputForPurchase(item);
                 const unitCost = item.unitCost ?? (numeric(item.total) !== null && numeric(item.quantity) > 0 ? item.total / item.quantity : null);
@@ -295,6 +363,20 @@ function build(snapshot, scope) {
     if (scope !== "products") summary.push({ metric: "Compras registradas (sin revisiones)", numberValue: ctx.purchases.length }, { metric: "Compras válidas", numberValue: valid.length }, { metric: "Compras anuladas", numberValue: ctx.purchases.length - valid.length }, { metric: "Total comprado válido (MXN)", moneyValue: sum(valid, "el total comprado"), note: "Excluye anulaciones, revisiones y archivos de compras anteriores." }, { metric: "Proveedores", numberValue: ctx.suppliers.length }, { metric: "Opciones de abastecimiento", numberValue: ctx.supplyItems.length }, { metric: "Costos del proveedor registrados", numberValue: ctx.supplierPrices.length }, { metric: "Productos con abastecimiento", numberValue: ctx.products.filter(p => (ctx.snapshot.procurement?.supplyModelVersion === 2 ? ctx.supplyConversions.some(c => c.outputProductId === p.id) : ctx.supplyItems.some(s => s.outputProductId === p.id))).length }, { metric: "Productos sin abastecimiento", numberValue: ctx.products.filter(p => !(ctx.snapshot.procurement?.supplyModelVersion === 2 ? ctx.supplyConversions.some(c => c.outputProductId === p.id) : ctx.supplyItems.some(s => s.outputProductId === p.id))).length }, { metric: "Regla del comparador", note: "Última compra o último costo informado no vencido; fecha más reciente, empate a favor de compra. Mejor opción: menor costo efectivo comparable entre alternativas activas. Antigüedad advierte, no vence." }, { metric: "Historia y versiones", note: "Importes y rendimientos históricos usan snapshots. Las versiones anteriores y compras anuladas se conservan identificadas y no se suman como operaciones vigentes." });
     if (scope === "full") summary.push({ metric: "Ventas", numberValue: list(snapshot.sales).length }, { metric: "Total vendido (MXN)", moneyValue: sum(list(snapshot.sales).filter(s => !s.voidedAt), "el total vendido", "amount") });
     const uniqueIssues = [...new Map(ctx.issues.map(i => [JSON.stringify(i), i])).values()];
+    const productSheet = sheets.find(sheet => sheet.name === "PRODUCTOS");
+    if (productSheet) {
+        const issuesByProduct = new Map();
+        for (const issue of uniqueIssues.filter(i => ["Product", "products", "PRODUCTOS"].includes(i.entity))) {
+            const key = text(issue.id);
+            if (!issuesByProduct.has(key)) issuesByProduct.set(key, []);
+            issuesByProduct.get(key).push(`${issue.relation}: ${issue.problem}`);
+        }
+        for (const row of productSheet.rows) {
+            const messages = issuesByProduct.get(row.id ?? "") ?? [];
+            row.relationState = messages.length ? "Revisar" : "Correcta";
+            row.observation = [...new Set(messages)].join("\n") || null;
+        }
+    }
     summary.push({ metric: "Inconsistencias detectadas", numberValue: uniqueIssues.length, note: uniqueIssues.length ? "Consulta INCONSISTENCIAS. Los datos ilegibles no se inventan; revisa el respaldo antes de borrar." : "Sin problemas detectados por estas comprobaciones." });
     sheets.unshift(ctx.sheet("RESUMEN", [col("metric", "Indicador", "text", 44), num("numberValue", "Cantidad"), cash("moneyValue", "Importe (MXN)"), date("dateValue", "Fecha"), col("note", "Observación", "text", 60)], summary, "Derivados"));
     sheets.push(ctx.sheet("CONTENIDO", [col("name", "Hoja", "text", 30), col("kind", "Tipo de información", "text", 30), num("rows", "Registros")], sheets.map(s => ({ name: s.name, kind: s.kind, rows: s.rows.length })), "Metadatos de exportación"));

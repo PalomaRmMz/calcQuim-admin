@@ -1,17 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {captureChoices,capturePreview,suggestedPhysical,withWebPhysical,physicalQuantity,captureUnit,hardwareAmountQuantity} from '../src/domain/webSaleCapture.mjs';
+import {captureChoices,capturePreview,suggestedPhysical,withWebPhysical,physicalQuantity,captureUnit} from '../src/domain/webSaleCapture.mjs';
 import {makeLine,repriceLines,requestBody} from '../server/src/mobile/sale.mjs';
+import {createSale} from '../src/services/salesStorage.js';
 import {WHOLESALE_VERSION} from '../src/domain/wholesalePricing.mjs';
 const tariff={key:'10:litro',price:10,unit:'litro',productIds:[1],wholesalePrice:7,pricingVersion:WHOLESALE_VERSION,amountPolicy:'wholesale-threshold',priceSource:'individual',priceSourceId:1};
 const choice={key:'product:1',kind:'product',refId:1,name:'Limpieza QA',tariffs:[tariff]};
-test('jarcería por monto exige una equivalencia exacta en la presentación seleccionada',()=>{
- const integer={price:12.5,presentation:{integerOnly:true}};
- assert.equal(hardwareAmountQuantity(integer,'25.00'),'2');
- assert.throws(()=>hardwareAmountQuantity(integer,'18.75'),/unidades enteras/);
- const fractional={price:16,presentation:{integerOnly:false}};
- assert.equal(hardwareAmountQuantity(fractional,'2.00'),'0.125');
- assert.throws(()=>hardwareAmountQuantity({...fractional,price:3},'2'),/cantidad exacta/);
+test('legacy sales enforce quantity for catalog-classified hardware on each mixed ticket row',()=>{
+ const catalog={products:[
+  {id:1,name:'Articulo A',activity:'LIMPIEZA',active:true,unit:'litro',price:10},
+  {id:2,name:'Articulo B',activity:'JARCERIA',active:true,unit:'pieza',price:12.5},
+ ],categories:[],productLines:[],priceGroups:[]};
+ const cleaning={productId:1,price:10,unit:'litro',entryMode:'amount',requestedAmount:10};
+ const hardware={productId:2,price:12.5,unit:'pieza',entryMode:'quantity',quantity:2};
+ const input={date:'2026-01-01',payment:'Efectivo',items:[cleaning,hardware]};
+ const [sale]=createSale([],input,catalog);
+ assert.deepEqual(sale.items.map(item=>[item.entryMode,item.amount]),[['amount',10],['quantity',25]]);
+ assert.throws(()=>createSale([],{...input,items:[cleaning,{...hardware,activity:'LIMPIEZA',entryMode:'amount',requestedAmount:25}]},catalog),/solo se vende por cantidad/);
 });
 test('display roll label preserves stored base unit and presentation factor',()=>{const t={unit:'pieza',presentation:{key:'rollo',factor:1}};assert.equal(captureUnit(t),'rollo');assert.equal(t.unit,'pieza');assert.equal(captureUnit({unit:'paquete',presentation:{key:'paquete-4',factor:4}}),'paquete');assert.equal(captureUnit({unit:'pieza'}),'pieza');});
 test('single-price product is unchanged and multi-price group retains every reference and exact source',()=>{

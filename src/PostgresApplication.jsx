@@ -45,7 +45,10 @@ function ConnectedApplication({ operational=false }) {
         return result;
     };
     const actions=names=>Object.fromEntries(names.map(name=>[name,(...args)=>command(name,args)]));
-    const exportSnapshot=()=>({...data,legacyPurchases:[],issues:[],metadata:[{key:'storage',origin:operational?'PostgreSQL local':'PostgreSQL sintético',value:snapshot.revision}],capturedAt:new Date()});
+    const exportSnapshot=async scope=>{
+        const source=scope==='procurement'?snapshot:await client.readExportSnapshot();
+        return {...source.data,inventory:source.inventory,legacyPurchases:[],issues:[],metadata:[{key:'storage',origin:operational?'PostgreSQL local':'PostgreSQL sintético',value:source.revision}],capturedAt:new Date()};
+    };
 
     const catalog={...data,wholesalePricing:wholesaleSettings(data),...actions(catalogNames),storageError:'',assertCatalogCurrent:()=>{},getDisplayName:p=>getProductDisplayName(p,data.categories,data.productLines),getProductPrice:p=>catalogProductPrice(p,data.priceGroups,Boolean(wholesaleSettings(data))),isProductAvailable:p=>p.available??true};
     const procurement={data:data.procurement,error:'',...actions(procurementNames),analytics:procurementAnalytics(data.procurement,products,today),integrityIssues:supplyModelIssues(data.procurement,products),saveSupplyBatch:()=>({ok:false,message:'El modelo actual utiliza Configurar productos por lote.'})};

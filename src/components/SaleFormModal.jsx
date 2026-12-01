@@ -11,7 +11,8 @@ import { calculateItems, localDate, money } from "../utils/salesUtils";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCartShopping, faTrashCan } from "@fortawesome/free-solid-svg-icons";
 import "../styles/components/SaleFormModal.css";
-import { productRates, WHOLESALE_VERSION } from '../domain/wholesalePricing.mjs';
+import { productActivity } from '../domain/activityScope.mjs';
+import { productRates, webWholesaleFields, WHOLESALE_VERSION } from '../domain/wholesalePricing.mjs';
 
 const filterProducts = createFilterOptions({
     limit: 30,
@@ -52,7 +53,7 @@ export default function SaleFormModal({ onClose, onSave,inventoryEnabled=false }
                 ? { id: `category-${product.categoryId}`, name: categoryNames.get(product.categoryId), colorId: product.categoryId }
                 : unclassified,
     ]));
-    const currentItems = items.map(item => { const product = products.find(p => p.id === item.productId); const current = product ? { ...item, price: getProductPrice(product), name: getProductDisplayName(product, categories, productLines), ...(wholesalePricing ? {...productRates(product,priceGroups),pricingVersion:WHOLESALE_VERSION,amountPolicy:wholesalePricing.amountPolicy} : {}) } : item;
+    const currentItems = items.map(item => { const product = products.find(p => p.id === item.productId); const current = product ? { ...item, activity: productActivity(product), ...(productActivity(product) === 'JARCERIA' ? {entryMode: 'quantity'} : {}), price: getProductPrice(product), name: getProductDisplayName(product, categories, productLines), ...(wholesalePricing ? {...productRates(product,priceGroups),...webWholesaleFields(product),pricingVersion:WHOLESALE_VERSION,amountPolicy:wholesalePricing.amountPolicy} : {}) } : item;
         return current;
     });
     let calculated;
@@ -136,7 +137,7 @@ export default function SaleFormModal({ onClose, onSave,inventoryEnabled=false }
                     {group.items.map((item) => <tr key={item.productId}>
                     <td>{item.name}<small className="d-block text-muted">{money(item.price)} / {item.unit}</small>{inventoryEnabled&&<label className="d-block small">Salida física<select className="form-select form-select-sm" value={inventoryScopes[item.productId]||'direct'} onChange={e=>setInventoryScopes({...inventoryScopes,[item.productId]:e.target.value})}><option value="direct">Este producto</option>{products.find(p=>p.id===item.productId)?.lineId!=null&&<option value="line">Desglosar después por línea</option>}{products.find(p=>p.id===item.productId)?.categoryId!=null&&<option value="category">Desglosar después por categoría</option>}</select></label>}</td>
                     <td>
-                        <div className="d-flex flex-nowrap align-items-center gap-3" role="group" aria-label={`Modo de venta de ${item.name}`}>
+                        {item.activity !== "JARCERIA" && <div className="d-flex flex-nowrap align-items-center gap-3" role="group" aria-label={`Modo de venta de ${item.name}`}>
                             {[{ value: "quantity", label: "Por cantidad" }, { value: "amount", label: "Por monto" }].map((mode) => (
                                 <label key={mode.value} className="sale-entry-checkbox d-flex">
                                     <input type="radio" name={`sale-mode-${item.productId}`} className="form-check-input" aria-label={`${mode.label}: ${item.name}`} checked={(item.entryMode || "quantity") === mode.value} disabled={mode.value === "amount" && item.price <= 0} onChange={() => setItems(items.map((entry) => {
@@ -147,7 +148,7 @@ export default function SaleFormModal({ onClose, onSave,inventoryEnabled=false }
                                     <span>{mode.label}</span>
                                 </label>
                             ))}
-                        </div>
+                        </div>}
                     </td>
                     <td>
                         <div className="input-group flex-nowrap" style={{ width: "max-content" }}>

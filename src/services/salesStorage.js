@@ -1,3 +1,4 @@
+import {productActivity} from '../domain/activityScope.mjs';
 import {assertPayment} from '../domain/webPayment.mjs';
 import {isRecharge,PHONE_RECHARGE,RECHARGE_ACTIVITY,validateRechargeLine} from '../domain/phoneRecharge.mjs';
 import { STORAGE_KEYS } from "./catalogStorage.js";
@@ -6,7 +7,7 @@ import { validDate } from "../utils/procurementUtils.js";
 import { normalizeUnit } from "../utils/units.js";
 import { getProductDisplayName } from "../utils/catalogUtils.js";
 import { catalogProductPrice } from "./catalogValidation.js";
-import { wholesaleEnabled, wholesaleSettings, productRates, WHOLESALE_VERSION } from '../domain/wholesalePricing.mjs';
+import { wholesaleEnabled, wholesaleSettings, productRates, webWholesaleFields, WHOLESALE_VERSION } from '../domain/wholesalePricing.mjs';
 
 const amount = value => typeof value === "number" && Number.isFinite(value) && value >= 0;
 export function validateSales(sales) {
@@ -65,9 +66,10 @@ export function createSale(sales, input, catalog, legacySequence = 0) {
         seen.add(String(product.id));
         if ((!wholesaleEnabled(catalog) && price !== item.price) || normalizeUnit(product.unit) !== normalizeUnit(item.unit)) throw new Error("El precio o unidad cambió. Revisa el producto antes de guardar la venta.");
         if (!["quantity", "amount", undefined].includes(item.entryMode)) throw new Error("El modo de venta no es válido.");
+        if (productActivity(product) === "JARCERIA" && item.entryMode === "amount") throw new Error("La jarcer?a solo se vende por cantidad.");
         const value = item.entryMode === "amount" ? item.requestedAmount : item.quantity;
         if (!["number", "string"].includes(typeof value) || String(value).trim() === "" || !Number.isFinite(Number(value)) || Number(value) <= 0) throw new Error("Indica una cantidad o importe positivo.");
-        const rates = wholesaleEnabled(catalog) ? { ...productRates(product,priceGroups),pricingVersion:WHOLESALE_VERSION,amountPolicy:wholesaleSettings(catalog).amountPolicy } : {};
+        const rates = wholesaleEnabled(catalog) ? { ...productRates(product,priceGroups),...webWholesaleFields(product),pricingVersion:WHOLESALE_VERSION,amountPolicy:wholesaleSettings(catalog).amountPolicy } : {};
         const intent=input.inventory?.[String(product.id)];
         const eligibleProductIds=intent?.pendingGroup?products.filter(p=>{
             const sameScope=intent.scope==='line'?p.lineId===product.lineId:intent.scope==='category'?p.categoryId===product.categoryId:false;

@@ -5,14 +5,23 @@ import { normalizeText } from "../utils/catalogUtils.js";
 import { normalizeUnit } from "../utils/units.js";
 import { numberValue, validDate, validateSupplyConfiguration, supplyIdentity } from "../utils/procurementUtils.js";
 import { localDate } from "../utils/salesUtils.js";
+import { validatePresentation, validateService } from "../domain/commerce.mjs";
+import { validWholesalePrice, productRates } from "../domain/wholesalePricing.mjs";
+import { classifiedBy, isGlove, productModule } from "./productExportDomain.js";
+
+const saleReferenceCollections = new Map([
+    ["product", "products"], ["line", "productLines"], ["category", "categories"],
+    ["priceGroup", "priceGroups"], ["presentation", "presentations"], ["service", "services"],
+]);
 
 // Pure diagnosis: never repairs IDs, guesses names, or writes to storage.
 export function auditCalcQuim(snapshot, today = localDate()) {
     const issues = [];
     const normalized = snapshot.procurement?.supplyModelVersion === 2;
     const add = (severity, entity, id, relation, problem, value = "") => issues.push({ severity, type: "Auditoría", entity, id: id ?? "", relation, value: typeof value === "object" ? "" : String(value ?? ""), problem, observation: "Revisar el registro original; no se modificó automáticamente." });
-    const names = ["categories", "productLines", "products", "priceGroups", "suppliers", "supplyItems", "supplierPrices", "purchases", "sales"];
+    const names = ["categories", "hardwareCategories", "productLines", "products", "priceGroups", "purchasedItems", "presentations", "services", "suppliers", "supplyItems", "supplierPrices", "purchases", "sales"];
     const collections = {}, maps = {};
+    const ambiguous = {};
     for (const name of names) {
         const raw = snapshot[name] ?? snapshot.procurement?.[name] ?? [];
         if (!Array.isArray(raw)) add("CRÍTICO", name, "", "estructura", "La colección no es una lista");
@@ -21,19 +30,24 @@ export function auditCalcQuim(snapshot, today = localDate()) {
             add("CRÍTICO", name, index, "estructura", "Registro ilegible"); return false;
         }) : [];
         maps[name] = new Map();
+        ambiguous[name] = new Set();
         for (const row of collections[name]) {
             const key = String(row.id ?? "");
             if (!key || !["string", "number"].includes(typeof row.id) || (typeof row.id === "number" && !Number.isSafeInteger(row.id))) add("CRÍTICO", name, row.id, "id", "ID inválido");
-            if (maps[name].has(key)) add("CRÍTICO", name, row.id, "id", "ID duplicado o ambiguo");
+            if (maps[name].has(key)) {
+                add("CRÍTICO", name, row.id, "id", "ID duplicado o ambiguo");
+                ambiguous[name].add(key);
+            }
             maps[name].set(key, row);
         }
     }
     function ref(collection, value, entity, id, field, required = false) {
         if (value == null || value === "") { if (required) add("ALTO", entity, id, field, "Referencia obligatoria ausente"); return null; }
         if (!maps[collection]) { add("ALTO", entity, id, field, "Tipo de referencia desconocido", value); return null; }
+        if (ambiguous[collection].has(String(value))) { add("ALTO", entity, id, field, "Referencia ambigua", value); return null; }
         const entry = maps[collection].get(String(value));
         if (!entry) add("ALTO", entity, id, field, "Referencia huérfana", value);
-        else if (entry.id !== value) add("MEDIO", entity, id, field, "Tipo de ID diferente al de la entidad vinculada", value);
+        else if (entry.id !== value && collection !== "hardwareCategories") add("MEDIO", entity, id, field, "Tipo de ID diferente al de la entidad vinculada", value);
         return entry;
     }
     function numeric(row, field, entity, { optional = false, positive = false } = {}) {
@@ -53,9 +67,9 @@ export function auditCalcQuim(snapshot, today = localDate()) {
             for (const field of ["active", "available", "useAsProductPrefix"]) if (row[field] != null && typeof row[field] !== "boolean") add("MEDIO", name, row.id, field, "Estado no booleano", row[field]);
         }
     }
-    for (const name of ["categories", "priceGroups", "suppliers"]) duplicates(name, row => normalizeText(row.name));
+    for (const name of ["categories", "hardwareCategories", "priceGroups", "suppliers"]) duplicates(name, row => normalizeText(row.name));
     duplicates("productLines", row => JSON.stringify([String(row.categoryId), normalizeText(row.name)]));
-    duplicates("products", row => JSON.stringify([String(row.categoryId ?? ""), String(row.lineId ?? ""), normalizeText(row.name)]));
+    duplicates("products", row => JSON.stringify([productModule(row), String(row[classifiedBy(row)] ?? ""), String(row.lineId ?? ""), normalizeText(row.name)]));
     if (!normalized) duplicates("supplyItems", supplyIdentity);
     if (normalized) for (const problem of supplyModelIssues({ ...snapshot.procurement, ...Object.fromEntries(Object.entries(collections).filter(([name]) => ["suppliers", "supplyItems", "supplierPrices", "purchases"].includes(name))) }, collections.products)) add("ALTO", "Abastecimiento", "", "modelo", problem);
     for (const line of collections.productLines) {
@@ -63,13 +77,34 @@ export function auditCalcQuim(snapshot, today = localDate()) {
         if (line.active && category?.active === false) add("MEDIO", "ProductLine", line.id, "active", "Línea activa en categoría inactiva");
     }
     for (const p of collections.products) {
-        const category = ref("categories", p.categoryId, "Product", p.id, "categoryId");
-        if (p.categoryId == null) add("MEDIO", "Product", p.id, "categoryId", "Producto pendiente de clasificación");
+        const module = productModule(p);
+        const category = ref("categories", p.categoryId, "Product", p.id, "categoryId", module === "LIMPIEZA");
+        if (module === "JARCERIA") ref("hardwareCategories", p.hardwareCategoryId, "Product", p.id, "hardwareCategoryId", true);
+        if (module === "supply") ref("purchasedItems", p.inventorySupplyId, "Product", p.id, "inventorySupplyId", true);
         const line = ref("productLines", p.lineId, "Product", p.id, "lineId");
         if (line && String(line.categoryId) !== String(category?.id)) add("ALTO", "Product", p.id, "lineId", "La línea pertenece a otra categoría");
         ref("priceGroups", p.priceGroupId, "Product", p.id, "priceGroupId");
         if (p.priceGroupId != null && p.price != null) add("ALTO", "Product", p.id, "price", "Grupo y precio individual simultáneos");
         numeric(p, "price", "Product", { optional: true }); unit(p, "unit", "Product");
+        const rates = productRates(p, collections.priceGroups);
+        if (p.wholesalePrice != null && p.price == null) add("ALTO", "Product", p.id, "wholesalePrice", "Mayoreo individual sin precio individual");
+        if (module === "LIMPIEZA" && rates.wholesalePrice != null && rates.normalPrice != null) {
+            try { validWholesalePrice(rates.wholesalePrice, rates.normalPrice); }
+            catch (error) { add("ALTO", "Product", p.id, "wholesalePrice", error.message); }
+        }
+    }
+    for (const p of collections.presentations) {
+        const owner = ref("products", p.productId, "Presentation", p.id, "productId", true);
+        if (!owner) continue;
+        try { validatePresentation(p, [owner]); }
+        catch (error) { add("ALTO", "Product", owner.id, "presentations", error.message, p.id); }
+        if (isGlove(owner) && p.active && (p.saleEnabled !== false || p.purchaseEnabled !== false) && p.unit !== "par") {
+            add("MEDIO", "Product", owner.id, "presentations.unit", "La unidad comercial de guantes debe ser par", p.id);
+        }
+    }
+    for (const service of collections.services) {
+        try { validateService(service); }
+        catch (error) { add("ALTO", "Service", service.id, "configuración", error.message); }
     }
     for (const group of collections.priceGroups) numeric(group, "price", "PriceGroup");
     for (const s of collections.supplyItems) {
@@ -110,8 +145,16 @@ export function auditCalcQuim(snapshot, today = localDate()) {
                 return;
             }
             const productId = item.productId ?? item.outputProductId;
-            ref("products", productId, child, id, "productId", !purchase && !item.reference);
-            if (!purchase && item.reference && item.productId == null) ref(({line:"productLines",category:"categories",priceGroup:"priceGroups"})[item.reference.kind], item.reference.id, child, id, "reference", true);
+            const kind = item.reference?.kind;
+            ref("products", productId, child, id, "productId", !purchase && (!item.reference || kind === "presentation"));
+            if (!purchase && item.reference) {
+                const target = saleReferenceCollections.get(kind);
+                const linked = ref(target, item.reference.id, child, id, "reference", true);
+                const mismatched = kind === "presentation" && (linked && String(linked.productId) !== String(productId) || item.presentationId != null && item.presentationId !== item.reference.id)
+                    || kind === "service" && (productId != null || item.serviceId != null && item.serviceId !== item.reference.id)
+                    || kind === "product" && productId != null && String(productId) !== String(item.reference.id);
+                if (mismatched) add("ALTO", child, id, "reference", "La referencia no coincide con el renglón", item.reference.id);
+            }
             if (purchase) {
                 const supply = ref("supplyItems", item.supplyItemId, child, id, "supplyItemId", true);
                 if (supply && (String(supply.supplierId) !== String(row.supplierId) || (!normalized && String(supply.outputProductId ?? "") !== String(productId ?? "")))) add("ALTO", child, id, "supplyItemId", "Vínculo no coincide con producto o proveedor");
